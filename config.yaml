@@ -1,0 +1,4 @@
+v: 3.3
+routeConfig: "CuiBai_route.txt"
+libimobiledeviceDir: "libimobiledevice"
+imageDir: "DeveloperDiskImage"
