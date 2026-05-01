@@ -1,6 +1,7 @@
 import ctypes
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -27,18 +28,72 @@ from PySide6.QtWidgets import (
 )
 
 
-if getattr(sys, "frozen", False):
+ENV_NAME = "RealRun"
+
+
+def has_project_files(path: Path) -> bool:
+    return (
+        (path / "config.yaml").exists()
+        and (path / "main.py").exists()
+        and any(path.glob("*_route.txt"))
+    )
+
+
+def find_project_dir() -> Path:
+    if not getattr(sys, "frozen", False):
+        return Path(__file__).resolve().parent
+
     executable_dir = Path(sys.executable).resolve().parent
-    bundled_dir = Path(getattr(sys, "_MEIPASS", executable_dir))
-    PROJECT_DIR = executable_dir if (executable_dir / "config.yaml").exists() else bundled_dir
-else:
-    PROJECT_DIR = Path(__file__).resolve().parent
+    bundled_dir = Path(getattr(sys, "_MEIPASS", executable_dir)).resolve()
+    candidates = [bundled_dir, executable_dir, *executable_dir.parents, Path.cwd()]
+    seen = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if has_project_files(resolved):
+            return resolved
+    return bundled_dir
+
+
+def find_runner_python() -> Path | None:
+    if not getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve()
+
+    def prefer_windowless_python(candidate: Path) -> Path:
+        pythonw = candidate.with_name("pythonw.exe")
+        return pythonw if pythonw.exists() else candidate
+
+    candidates: list[Path] = []
+    conda_prefix = os.environ.get("CONDA_PREFIX")
+    if conda_prefix:
+        candidates.append(Path(conda_prefix) / "python.exe")
+
+    home = Path.home()
+    candidates.extend([
+        Path("D:/Anaconda/envs") / ENV_NAME / "python.exe",
+        Path("D:/Miniconda/envs") / ENV_NAME / "python.exe",
+        home / "anaconda3" / "envs" / ENV_NAME / "python.exe",
+        home / "miniconda3" / "envs" / ENV_NAME / "python.exe",
+        Path("C:/ProgramData/anaconda3/envs") / ENV_NAME / "python.exe",
+        Path("C:/ProgramData/miniconda3/envs") / ENV_NAME / "python.exe",
+    ])
+
+    for candidate in candidates:
+        if candidate.exists():
+            return prefer_windowless_python(candidate).resolve()
+
+    python_on_path = shutil.which("python")
+    return prefer_windowless_python(Path(python_on_path)).resolve() if python_on_path else None
+
+
+PROJECT_DIR = find_project_dir()
 CONFIG_PATH = PROJECT_DIR / "config.yaml"
 STATE_DIR = PROJECT_DIR / ".desktop_state"
 LOG_PATH = STATE_DIR / "run.log"
 STOP_PATH = STATE_DIR / "stop.request"
 RUNNER_PATH = PROJECT_DIR / "desktop_runner.py"
-ENV_NAME = "RealRun"
 
 
 @dataclass(frozen=True)
@@ -342,6 +397,18 @@ class DesktopLauncher(QMainWindow):
         if not self.routes:
             QMessageBox.warning(self, "没有路线", "项目目录中没有找到 *_route.txt 文件。")
             return
+        if not RUNNER_PATH.exists():
+            QMessageBox.critical(self, "启动失败", f"没有找到后台启动脚本:\n{RUNNER_PATH}")
+            return
+
+        runner_python = find_runner_python()
+        if runner_python is None:
+            QMessageBox.critical(
+                self,
+                "启动失败",
+                f"没有找到可用的 Python。请确认 {ENV_NAME} 环境存在，或从 Anaconda Prompt 启动本程序。",
+            )
+            return
 
         self.save_selected_route()
         STOP_PATH.unlink(missing_ok=True)
@@ -350,7 +417,7 @@ class DesktopLauncher(QMainWindow):
         self.log_offset = 0
 
         args = [
-            sys.executable,
+            str(runner_python),
             str(RUNNER_PATH),
             "--project-dir",
             str(PROJECT_DIR),
@@ -368,7 +435,7 @@ class DesktopLauncher(QMainWindow):
             quoted_args = " ".join(f'"{arg}"' for arg in args[1:])
             command = (
                 "Start-Process "
-                f"-FilePath '{sys.executable}' "
+                f"-FilePath '{runner_python}' "
                 f"-ArgumentList '{quoted_args}' "
                 "-Verb RunAs"
             )

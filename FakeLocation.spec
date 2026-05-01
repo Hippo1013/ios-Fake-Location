@@ -14,6 +14,12 @@ a = Analysis(
     binaries=[],
     datas=[
         ("desktop_runner.py", "."),
+        ("main.py", "."),
+        ("run.py", "."),
+        ("config.py", "."),
+        ("driver/*.py", "driver"),
+        ("init/*.py", "init"),
+        ("util/*.py", "util"),
         ("*_route.txt", "."),
         ("config.yaml", "."),
     ],
