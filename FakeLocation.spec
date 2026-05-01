@@ -14,7 +14,7 @@ a = Analysis(
     binaries=[],
     datas=[
         ("desktop_runner.py", "."),
-        ("*.txt", "."),
+        ("*_route.txt", "."),
         ("config.yaml", "."),
     ],
     hiddenimports=hiddenimports,

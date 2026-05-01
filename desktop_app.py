@@ -28,7 +28,9 @@ from PySide6.QtWidgets import (
 
 
 if getattr(sys, "frozen", False):
-    PROJECT_DIR = Path(sys.executable).resolve().parent
+    executable_dir = Path(sys.executable).resolve().parent
+    bundled_dir = Path(getattr(sys, "_MEIPASS", executable_dir))
+    PROJECT_DIR = executable_dir if (executable_dir / "config.yaml").exists() else bundled_dir
 else:
     PROJECT_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = PROJECT_DIR / "config.yaml"
