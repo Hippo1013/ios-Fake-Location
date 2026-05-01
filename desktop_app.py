@@ -40,7 +40,6 @@ ENV_NAME = "RealRun"
 class RouteOption:
     file_name: str
     display_name: str
-    point_count: int
 
 
 def is_admin() -> bool:
@@ -80,21 +79,12 @@ def route_display_name(file_name: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", " ", stem).strip() or file_name
 
 
-def route_point_count(path: Path) -> int:
-    try:
-        content = path.read_text(encoding="utf-8-sig")
-    except UnicodeDecodeError:
-        content = path.read_text(encoding="gbk", errors="replace")
-    return content.count('"lat"')
-
-
 def scan_routes() -> list[RouteOption]:
     routes = []
     for route_path in sorted(PROJECT_DIR.glob("*_route.txt")):
         routes.append(RouteOption(
             file_name=route_path.name,
             display_name=route_display_name(route_path.name),
-            point_count=route_point_count(route_path),
         ))
     return routes
 
@@ -108,7 +98,7 @@ class DesktopLauncher(QMainWindow):
         self.running = False
         self.last_start_time = 0.0
 
-        self.setWindowTitle("iOS RealRun Launcher")
+        self.setWindowTitle("Fake Location")
         self.resize(1080, 720)
         self.setMinimumSize(920, 620)
 
@@ -135,7 +125,7 @@ class DesktopLauncher(QMainWindow):
 
         header = QHBoxLayout()
         title_block = QVBoxLayout()
-        title = QLabel("iOS RealRun")
+        title = QLabel("Fake Location")
         title.setObjectName("title")
         subtitle = QLabel("选择路线，启动虚拟定位，并在这里查看运行日志。")
         subtitle.setObjectName("subtitle")
@@ -160,7 +150,7 @@ class DesktopLauncher(QMainWindow):
         self.route_combo = QComboBox()
         self.route_combo.setMinimumHeight(42)
         for route in self.routes:
-            self.route_combo.addItem(f"{route.display_name}  ·  {route.point_count} points", route.file_name)
+            self.route_combo.addItem(route.display_name, route.file_name)
         self.route_combo.currentIndexChanged.connect(self.update_route_preview)
         self.route_preview = QLabel()
         self.route_preview.setObjectName("muted")
