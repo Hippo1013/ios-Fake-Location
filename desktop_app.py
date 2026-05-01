@@ -56,8 +56,21 @@ def read_config() -> dict:
 
 
 def write_config(config: dict) -> None:
-    with CONFIG_PATH.open("w", encoding="utf-8", newline="\n") as config_file:
-        yaml.safe_dump(config, config_file, allow_unicode=True, sort_keys=False)
+    route_file = config.get("routeConfig")
+    if not route_file:
+        with CONFIG_PATH.open("w", encoding="utf-8", newline="\n") as config_file:
+            yaml.safe_dump(config, config_file, allow_unicode=True, sort_keys=False)
+        return
+
+    content = CONFIG_PATH.read_text(encoding="utf-8-sig")
+    updated = re.sub(
+        r'(?m)^routeConfig:\s*.*$',
+        f'routeConfig: "{route_file}"',
+        content,
+    )
+    if updated == content and "routeConfig:" not in content:
+        updated = content.rstrip() + f'\nrouteConfig: "{route_file}"\n'
+    CONFIG_PATH.write_text(updated, encoding="utf-8", newline="\n")
 
 
 def route_display_name(file_name: str) -> str:

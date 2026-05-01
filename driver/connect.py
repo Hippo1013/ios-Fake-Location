@@ -1,6 +1,16 @@
+import os
+
 from pymobiledevice3.exceptions import NoDeviceConnectedError
 from pymobiledevice3.lockdown import LockdownClient, create_using_usbmux
 from pymobiledevice3.services.amfi import AmfiService
+
+
+class DeviceNotReadyError(RuntimeError):
+    pass
+
+
+def noninteractive_mode() -> bool:
+    return os.environ.get("REALRUN_NONINTERACTIVE", "").lower() in ("1", "true", "yes")
 
 
 def get_usbmux_lockdownclient():
@@ -8,6 +18,8 @@ def get_usbmux_lockdownclient():
         try:
             lockdown = create_using_usbmux()
         except NoDeviceConnectedError:
+            if noninteractive_mode():
+                raise DeviceNotReadyError("No iPhone or iPad is connected. Connect one trusted device and try again.")
             print("Connect the device, then press Enter...")
             input()
         else:
@@ -16,6 +28,8 @@ def get_usbmux_lockdownclient():
     while True:
         lockdown = create_using_usbmux()
         if lockdown.all_values.get("PasswordProtected"):
+            if noninteractive_mode():
+                raise DeviceNotReadyError("The device is locked. Unlock it, keep it on the home screen, then try again.")
             print("Unlock the device, then press Enter...")
             input()
         else:

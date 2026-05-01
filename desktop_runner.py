@@ -53,6 +53,7 @@ def run(project_dir: Path, env_name: str, log_path: Path, stop_path: Path) -> in
     command_file.write_text(
         "\n".join([
             "@echo off",
+            "set REALRUN_NONINTERACTIVE=1",
             f'call "{conda_bat}" activate "{env_name}"',
             f'cd /d "{project_dir}"',
             "python main.py",

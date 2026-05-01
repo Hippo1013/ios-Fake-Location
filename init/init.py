@@ -28,7 +28,11 @@ def init():
         print("Only macOS and Windows are supported.")
         sys.exit(1)
 
-    lockdown = connect.get_usbmux_lockdownclient()
+    try:
+        lockdown = connect.get_usbmux_lockdownclient()
+    except connect.DeviceNotReadyError as exc:
+        print(exc)
+        sys.exit(1)
 
     version = connect.get_version(lockdown)
     print(f"Your system version is {version}")
