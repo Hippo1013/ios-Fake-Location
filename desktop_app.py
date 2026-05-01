@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QColor, QFont, QTextCursor
+from PySide6.QtGui import QColor, QFont, QIcon, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -94,6 +94,7 @@ STATE_DIR = PROJECT_DIR / ".desktop_state"
 LOG_PATH = STATE_DIR / "run.log"
 STOP_PATH = STATE_DIR / "stop.request"
 RUNNER_PATH = PROJECT_DIR / "desktop_runner.py"
+APP_ICON_PATH = PROJECT_DIR / "assets" / "app_icon.ico"
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,8 @@ class DesktopLauncher(QMainWindow):
         self.last_start_time = 0.0
 
         self.setWindowTitle("Fake Location")
+        if APP_ICON_PATH.exists():
+            self.setWindowIcon(QIcon(str(APP_ICON_PATH)))
         self.resize(1080, 720)
         self.setMinimumSize(920, 620)
 
@@ -520,6 +523,8 @@ class DesktopLauncher(QMainWindow):
 
 def main() -> int:
     app = QApplication(sys.argv)
+    if APP_ICON_PATH.exists():
+        app.setWindowIcon(QIcon(str(APP_ICON_PATH)))
     app.setStyle("Fusion")
     palette = app.palette()
     palette.setColor(palette.ColorRole.Highlight, QColor("#176c8f"))
