@@ -27,3 +27,17 @@ The app updates `config.yaml` before launching `main.py`. The elevated runner wr
 - Windows is required.
 - The connected iPhone or iPad must be unlocked and trusted.
 - Do not close the elevated runner window directly while simulation is active; use the app's stop button first.
+
+## Build App
+
+Run:
+
+```text
+build_desktop_app.cmd
+```
+
+The Windows app is generated at:
+
+```text
+dist\FakeLocation\FakeLocation.exe
+```

@@ -27,7 +27,10 @@ from PySide6.QtWidgets import (
 )
 
 
-PROJECT_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    PROJECT_DIR = Path(sys.executable).resolve().parent
+else:
+    PROJECT_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = PROJECT_DIR / "config.yaml"
 STATE_DIR = PROJECT_DIR / ".desktop_state"
 LOG_PATH = STATE_DIR / "run.log"
