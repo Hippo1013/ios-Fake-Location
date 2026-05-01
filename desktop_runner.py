@@ -49,21 +49,27 @@ def run(project_dir: Path, env_name: str, log_path: Path, stop_path: Path) -> in
     log_path.parent.mkdir(parents=True, exist_ok=True)
     stop_path.unlink(missing_ok=True)
 
-    command = (
-        f'call "{conda_bat}" activate "{env_name}" '
-        f'&& cd /d "{project_dir}" '
-        f'&& python main.py'
+    command_file = log_path.parent / "run_main.cmd"
+    command_file.write_text(
+        "\n".join([
+            "@echo off",
+            f'call "{conda_bat}" activate "{env_name}"',
+            f'cd /d "{project_dir}"',
+            "python main.py",
+            "",
+        ]),
+        encoding="utf-8",
     )
 
     with log_path.open("a", encoding="utf-8", errors="replace") as log_file:
         log_file.write(f"\n=== Desktop runner started at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
         log_file.write(f"Project: {project_dir}\n")
         log_file.write(f"Env: {env_name}\n")
-        log_file.write(f"Command: {command}\n\n")
+        log_file.write(f"Command file: {command_file}\n\n")
         log_file.flush()
 
         process = subprocess.Popen(
-            ["cmd.exe", "/c", command],
+            ["cmd.exe", "/d", "/c", str(command_file)],
             cwd=str(project_dir),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
