@@ -1,6 +1,5 @@
 import argparse
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -53,7 +52,8 @@ def run(project_dir: Path, env_name: str, log_path: Path, stop_path: Path) -> in
     command_file.write_text(
         "\n".join([
             "@echo off",
-            "set REALRUN_NONINTERACTIVE=1",
+            'set "REALRUN_NONINTERACTIVE=1"',
+            f'set "REALRUN_STOP_PATH={stop_path}"',
             f'call "{conda_bat}" activate "{env_name}"',
             f'cd /d "{project_dir}"',
             "python main.py",
@@ -88,23 +88,24 @@ def run(project_dir: Path, env_name: str, log_path: Path, stop_path: Path) -> in
         while process.poll() is None:
             if stop_path.exists():
                 log_file.write("\n=== Stop requested from desktop app ===\n")
+                log_file.write("Waiting for main.py to clean up location and exit...\n")
                 log_file.flush()
-                try:
-                    os.kill(process.pid, signal.CTRL_BREAK_EVENT)
-                except OSError as exc:
-                    log_file.write(f"Failed to send CTRL_BREAK_EVENT: {exc}\n")
-                    log_file.flush()
-                    process.terminate()
                 break
             time.sleep(POLL_INTERVAL_SECONDS)
 
         try:
-            exit_code = process.wait(timeout=20)
+            exit_code = process.wait(timeout=45)
         except subprocess.TimeoutExpired:
-            log_file.write("\n=== Process did not exit after stop request; killing ===\n")
+            log_file.write("\n=== Process did not exit after stop request; terminating ===\n")
             log_file.flush()
-            process.kill()
-            exit_code = process.wait()
+            process.terminate()
+            try:
+                exit_code = process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                log_file.write("\n=== Process did not terminate; killing ===\n")
+                log_file.flush()
+                process.kill()
+                exit_code = process.wait()
 
         reader.join(timeout=2)
         log_file.write(f"\n=== Desktop runner exited with code {exit_code} ===\n")

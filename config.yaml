@@ -1,4 +1,4 @@
 v: 3.3
-routeConfig: "BaiDi_route.txt"
+routeConfig: "DuanQiao_route.txt"
 libimobiledeviceDir: "libimobiledevice"
 imageDir: "DeveloperDiskImage"

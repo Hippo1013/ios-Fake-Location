@@ -1,7 +1,11 @@
+import _thread
 import asyncio
 import logging
 import os
 import signal
+import threading
+import time
+from pathlib import Path
 
 import coloredlogs
 
@@ -29,16 +33,38 @@ logging.getLogger("blib2to3.pgen2.driver").setLevel(logging.DEBUG if debug else 
 logging.getLogger("urllib3.connectionpool").setLevel(logging.DEBUG if debug else logging.WARNING)
 
 
+def start_desktop_stop_monitor(logger: logging.Logger) -> None:
+    stop_path_value = os.environ.get("REALRUN_STOP_PATH")
+    if not stop_path_value:
+        return
+
+    stop_path = Path(stop_path_value)
+
+    def monitor_stop_request() -> None:
+        while True:
+            if stop_path.exists():
+                logger.info("Stop requested from desktop app")
+                _thread.interrupt_main()
+                return
+            time.sleep(0.5)
+
+    threading.Thread(target=monitor_stop_request, daemon=True).start()
+
+
 def main():
     logger = logging.getLogger(__name__)
     coloredlogs.install(level=logging.DEBUG if debug else logging.INFO)
     logger.setLevel(logging.DEBUG if debug else logging.INFO)
+    start_desktop_stop_monitor(logger)
 
     device_version = init.init()
     logger.info("init done")
 
     tunnel_handle = None
-    original_sigint_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    if os.environ.get("REALRUN_STOP_PATH"):
+        original_sigint_handler = signal.getsignal(signal.SIGINT)
+    else:
+        original_sigint_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
 
     try:
         logger.info("starting tunnel")
