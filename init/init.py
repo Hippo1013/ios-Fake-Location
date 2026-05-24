@@ -1,4 +1,3 @@
-import ctypes
 import os
 import sys
 
@@ -15,25 +14,14 @@ def _parse_version(version_text: str) -> Version:
 
 
 def init():
-    # check if root on mac or Administrator on windows
-    if sys.platform == "win32":
-        if not ctypes.windll.shell32.IsUserAnAdmin():
-            print("Please run this program as Administrator.")
-            sys.exit(1)
-    elif sys.platform == "darwin":
-        if os.geteuid() != 0:
-            print("Please run this program with root privileges.")
-            sys.exit(1)
-    else:
-        print("Only macOS and Windows are supported.")
+    if sys.platform != "darwin":
+        print("Only macOS is supported on this branch.")
+        sys.exit(1)
+    if os.geteuid() != 0:
+        print("Please run this program with root privileges.")
         sys.exit(1)
 
-    try:
-        lockdown = connect.get_usbmux_lockdownclient()
-    except connect.DeviceNotReadyError as exc:
-        print(exc)
-        sys.exit(1)
-
+    lockdown = connect.get_usbmux_lockdownclient()
     version = connect.get_version(lockdown)
     print(f"Your system version is {version}")
     if _parse_version(version) < Version("17.0"):

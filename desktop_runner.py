@@ -1,5 +1,6 @@
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -10,67 +11,69 @@ from pathlib import Path
 POLL_INTERVAL_SECONDS = 0.5
 
 
-def find_conda_bat() -> Path:
-    candidates = []
-
-    conda_bat = os.environ.get("CONDA_BAT")
-    if conda_bat:
-        candidates.append(Path(conda_bat))
-
-    conda_exe = os.environ.get("CONDA_EXE")
-    if conda_exe:
-        candidates.append(Path(conda_exe).parent / "conda.bat")
-
-    user_profile = Path(os.environ.get("USERPROFILE", ""))
-    candidates.extend([
-        user_profile / "anaconda3" / "condabin" / "conda.bat",
-        user_profile / "miniconda3" / "condabin" / "conda.bat",
-        Path(r"C:\ProgramData\anaconda3\condabin\conda.bat"),
-        Path(r"C:\ProgramData\miniconda3\condabin\conda.bat"),
-        Path(r"D:\Anaconda\condabin\conda.bat"),
-    ])
-
-    for candidate in candidates:
-        if candidate and candidate.exists():
-            return candidate
-
-    raise FileNotFoundError("conda.bat not found")
-
-
 def stream_reader(stream, log_file):
     for line in iter(stream.readline, ""):
         log_file.write(line)
         log_file.flush()
 
 
+def wait_for_process(process: subprocess.Popen, log_file, stop_path: Path) -> int:
+    while process.poll() is None:
+        if stop_path.exists():
+            log_file.write("\n=== Stop requested from desktop app ===\n")
+            log_file.write("Waiting for main.py to clean up location and exit...\n")
+            log_file.flush()
+            break
+        time.sleep(POLL_INTERVAL_SECONDS)
+
+    try:
+        return process.wait(timeout=45)
+    except subprocess.TimeoutExpired:
+        log_file.write("\n=== Process did not exit after stop request; terminating ===\n")
+        log_file.flush()
+        process.terminate()
+        try:
+            return process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            log_file.write("\n=== Process did not terminate; killing ===\n")
+            log_file.flush()
+            process.kill()
+            return process.wait()
+
+
 def run(project_dir: Path, env_name: str, log_path: Path, stop_path: Path) -> int:
-    conda_bat = find_conda_bat()
     log_path.parent.mkdir(parents=True, exist_ok=True)
     stop_path.unlink(missing_ok=True)
 
-    command_file = log_path.parent / "run_main.cmd"
+    command_file = log_path.parent / "run_main.sh"
     command_file.write_text(
         "\n".join([
-            "@echo off",
-            'set "REALRUN_NONINTERACTIVE=1"',
-            f'set "REALRUN_STOP_PATH={stop_path}"',
-            f'call "{conda_bat}" activate "{env_name}"',
-            f'cd /d "{project_dir}"',
-            "python main.py",
+            "#!/bin/sh",
+            "set -e",
+            'export REALRUN_NONINTERACTIVE="1"',
+            f"export REALRUN_STOP_PATH={shlex.quote(str(stop_path))}",
+            f"cd {shlex.quote(str(project_dir))}",
+            f"exec {shlex.quote(sys.executable)} main.py",
             "",
         ]),
         encoding="utf-8",
     )
+    command_file.chmod(0o755)
+
+    env = os.environ.copy()
+    env["REALRUN_NONINTERACTIVE"] = "1"
+    env["REALRUN_STOP_PATH"] = str(stop_path)
 
     with log_path.open("a", encoding="utf-8", errors="replace") as log_file:
         log_file.write(f"\n=== Desktop runner started at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
         log_file.write(f"Project: {project_dir}\n")
         log_file.write(f"Env: {env_name}\n")
+        log_file.write(f"Python: {sys.executable}\n")
         log_file.write(f"Command file: {command_file}\n\n")
         log_file.flush()
 
         process = subprocess.Popen(
-            ["cmd.exe", "/d", "/c", str(command_file)],
+            [sys.executable, "main.py"],
             cwd=str(project_dir),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -78,34 +81,15 @@ def run(project_dir: Path, env_name: str, log_path: Path, stop_path: Path) -> in
             text=True,
             encoding="utf-8",
             errors="replace",
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+            env=env,
+            start_new_session=True,
         )
 
         assert process.stdout is not None
         reader = threading.Thread(target=stream_reader, args=(process.stdout, log_file), daemon=True)
         reader.start()
 
-        while process.poll() is None:
-            if stop_path.exists():
-                log_file.write("\n=== Stop requested from desktop app ===\n")
-                log_file.write("Waiting for main.py to clean up location and exit...\n")
-                log_file.flush()
-                break
-            time.sleep(POLL_INTERVAL_SECONDS)
-
-        try:
-            exit_code = process.wait(timeout=45)
-        except subprocess.TimeoutExpired:
-            log_file.write("\n=== Process did not exit after stop request; terminating ===\n")
-            log_file.flush()
-            process.terminate()
-            try:
-                exit_code = process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                log_file.write("\n=== Process did not terminate; killing ===\n")
-                log_file.flush()
-                process.kill()
-                exit_code = process.wait()
+        exit_code = wait_for_process(process, log_file, stop_path)
 
         reader.join(timeout=2)
         log_file.write(f"\n=== Desktop runner exited with code {exit_code} ===\n")

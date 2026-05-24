@@ -1,6 +1,6 @@
-import ctypes
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 
 ENV_NAME = "RealRun"
+PRIVILEGED_HELPER_PATH = Path("/usr/local/libexec/fake-location/privileged_runner")
 
 
 def has_project_files(path: Path) -> bool:
@@ -39,13 +40,46 @@ def has_project_files(path: Path) -> bool:
     )
 
 
+def prepare_macos_runtime_project(bundled_dir: Path) -> Path:
+    runtime_dir = Path.home() / "Library" / "Application Support" / "FakeLocation" / "project"
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+
+    for dirname in ("driver", "init", "util", "assets"):
+        source = bundled_dir / dirname
+        if source.exists():
+            shutil.copytree(source, runtime_dir / dirname, dirs_exist_ok=True)
+
+    for file_name in ("desktop_runner.py", "main.py", "run.py", "config.py"):
+        source = bundled_dir / file_name
+        if source.exists():
+            shutil.copy2(source, runtime_dir / file_name)
+
+    for source in bundled_dir.glob("*_route.txt"):
+        target = runtime_dir / source.name
+        if not target.exists():
+            shutil.copy2(source, target)
+
+    config_source = bundled_dir / "config.yaml"
+    config_target = runtime_dir / "config.yaml"
+    if config_source.exists() and not config_target.exists():
+        shutil.copy2(config_source, config_target)
+
+    return runtime_dir if has_project_files(runtime_dir) else bundled_dir
+
+
 def find_project_dir() -> Path:
     if not getattr(sys, "frozen", False):
         return Path(__file__).resolve().parent
 
     executable_dir = Path(sys.executable).resolve().parent
     bundled_dir = Path(getattr(sys, "_MEIPASS", executable_dir)).resolve()
-    candidates = [bundled_dir, executable_dir, *executable_dir.parents, Path.cwd()]
+    contents_dir = executable_dir.parent
+    candidates = [
+        bundled_dir,
+        contents_dir / "Resources",
+        contents_dir / "Frameworks",
+    ]
+    candidates.extend([executable_dir, *executable_dir.parents, Path.cwd()])
     seen = set()
     for candidate in candidates:
         resolved = candidate.resolve()
@@ -53,6 +87,8 @@ def find_project_dir() -> Path:
             continue
         seen.add(resolved)
         if has_project_files(resolved):
+            if sys.platform == "darwin":
+                return prepare_macos_runtime_project(resolved)
             return resolved
     return bundled_dir
 
@@ -61,31 +97,30 @@ def find_runner_python() -> Path | None:
     if not getattr(sys, "frozen", False):
         return Path(sys.executable).resolve()
 
-    def prefer_windowless_python(candidate: Path) -> Path:
-        pythonw = candidate.with_name("pythonw.exe")
-        return pythonw if pythonw.exists() else candidate
-
     candidates: list[Path] = []
     conda_prefix = os.environ.get("CONDA_PREFIX")
     if conda_prefix:
-        candidates.append(Path(conda_prefix) / "python.exe")
+        candidates.append(Path(conda_prefix) / "bin" / "python")
 
     home = Path.home()
     candidates.extend([
-        Path("D:/Anaconda/envs") / ENV_NAME / "python.exe",
-        Path("D:/Miniconda/envs") / ENV_NAME / "python.exe",
-        home / "anaconda3" / "envs" / ENV_NAME / "python.exe",
-        home / "miniconda3" / "envs" / ENV_NAME / "python.exe",
-        Path("C:/ProgramData/anaconda3/envs") / ENV_NAME / "python.exe",
-        Path("C:/ProgramData/miniconda3/envs") / ENV_NAME / "python.exe",
+        home / "miniconda3" / "envs" / ENV_NAME / "bin" / "python",
+        home / "anaconda3" / "envs" / ENV_NAME / "bin" / "python",
+        home / "miniforge3" / "envs" / ENV_NAME / "bin" / "python",
+        home / "mambaforge" / "envs" / ENV_NAME / "bin" / "python",
+        Path("/opt/miniconda3/envs") / ENV_NAME / "bin" / "python",
+        Path("/opt/anaconda3/envs") / ENV_NAME / "bin" / "python",
     ])
 
     for candidate in candidates:
         if candidate.exists():
-            return prefer_windowless_python(candidate).resolve()
+            return candidate.resolve()
 
-    python_on_path = shutil.which("python")
-    return prefer_windowless_python(Path(python_on_path)).resolve() if python_on_path else None
+    for executable in ("python3", "python"):
+        python_on_path = shutil.which(executable)
+        if python_on_path:
+            return Path(python_on_path).resolve()
+    return None
 
 
 PROJECT_DIR = find_project_dir()
@@ -94,7 +129,9 @@ STATE_DIR = PROJECT_DIR / ".desktop_state"
 LOG_PATH = STATE_DIR / "run.log"
 STOP_PATH = STATE_DIR / "stop.request"
 RUNNER_PATH = PROJECT_DIR / "desktop_runner.py"
-APP_ICON_PATH = PROJECT_DIR / "assets" / "app_icon.ico"
+APP_ICON_PATH = PROJECT_DIR / "assets" / "app_icon.png"
+if not APP_ICON_PATH.exists():
+    APP_ICON_PATH = PROJECT_DIR / "assets" / "app_icon.png"
 
 
 @dataclass(frozen=True)
@@ -104,10 +141,61 @@ class RouteOption:
 
 
 def is_admin() -> bool:
-    try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def applescript_string(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def privileged_helper_args() -> list[str]:
+    return [
+        str(PRIVILEGED_HELPER_PATH),
+        "--project-dir",
+        str(PROJECT_DIR),
+        "--env-name",
+        ENV_NAME,
+        "--log-path",
+        str(LOG_PATH),
+        "--stop-path",
+        str(STOP_PATH),
+    ]
+
+
+def try_launch_passwordless_helper(cwd: Path) -> bool:
+    if not PRIVILEGED_HELPER_PATH.exists():
         return False
+
+    helper_args = privileged_helper_args()
+    try:
+        check = subprocess.run(
+            ["sudo", "-n", "-l", *helper_args],
+            cwd=str(cwd),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if check.returncode != 0:
+        return False
+
+    subprocess.Popen(["sudo", "-n", *helper_args], cwd=str(cwd), start_new_session=True)
+    return True
+
+
+def launch_elevated_runner(args: list[str], cwd: Path) -> None:
+    if is_admin():
+        subprocess.Popen(args, cwd=str(cwd), start_new_session=True)
+        return
+
+    if try_launch_passwordless_helper(cwd):
+        return
+
+    command = " ".join(shlex.quote(arg) for arg in args)
+    script = f"do shell script {applescript_string(command)} with administrator privileges"
+    subprocess.Popen(["osascript", "-e", script], cwd=str(cwd))
 
 
 def read_config() -> dict:
@@ -284,7 +372,8 @@ class DesktopLauncher(QMainWindow):
         return card
 
     def apply_styles(self) -> None:
-        self.setStyleSheet("""
+        log_font_family = "Menlo" if sys.platform == "darwin" else 'Consolas, "Cascadia Mono", monospace'
+        stylesheet = """
             QMainWindow {
                 background: #eef3f7;
             }
@@ -358,11 +447,12 @@ class DesktopLauncher(QMainWindow):
                 border: 1px solid #0f1721;
                 border-radius: 8px;
                 padding: 12px;
-                font-family: Consolas, "Cascadia Mono", monospace;
+                font-family: __LOG_FONT_FAMILY__;
                 font-size: 12px;
             }
-        """)
-        self.log_view.setFont(QFont("Consolas", 10))
+        """
+        self.setStyleSheet(stylesheet.replace("__LOG_FONT_FAMILY__", log_font_family))
+        self.log_view.setFont(QFont("Menlo" if sys.platform == "darwin" else "Consolas", 10))
 
     def refresh_from_config(self) -> None:
         current_route = self.config.get("routeConfig", "")
@@ -432,24 +522,13 @@ class DesktopLauncher(QMainWindow):
             str(STOP_PATH),
         ]
 
-        if is_admin():
-            subprocess.Popen(args, cwd=str(PROJECT_DIR), creationflags=subprocess.CREATE_NEW_CONSOLE)
-        else:
-            quoted_args = " ".join(f'"{arg}"' for arg in args[1:])
-            command = (
-                "Start-Process "
-                f"-FilePath '{runner_python}' "
-                f"-ArgumentList '{quoted_args}' "
-                "-Verb RunAs"
-            )
-            subprocess.Popen([
-                "powershell.exe",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                command,
-            ], cwd=str(PROJECT_DIR))
+        try:
+            launch_elevated_runner(args, PROJECT_DIR)
+        except Exception as exc:
+            QMessageBox.critical(self, "启动失败", f"无法启动管理员运行进程:\n{exc}")
+            self.running = False
+            self.refresh_run_state()
+            return
 
         self.running = True
         self.last_start_time = time.time()
@@ -483,12 +562,16 @@ class DesktopLauncher(QMainWindow):
         elif log_exists and exited:
             state = "已退出。可以重新选择路线并启动。"
         elif log_exists and not started and self.last_start_time:
-            state = "未检测到管理员进程。可能取消了 UAC，或启动被系统拦截。"
+            state = "未检测到管理员进程。可能取消了 macOS 管理员授权，或启动被系统拦截。"
         else:
             state = "待启动。请连接并解锁设备，确认已信任此电脑。"
 
         self.state_label.setText(state)
-        self.admin_badge.setText("管理员模式" if is_admin() else "普通模式 · 启动时自动提权")
+        if is_admin():
+            badge_text = "管理员模式"
+        else:
+            badge_text = "普通模式 · 启动时请求 macOS 管理员权限"
+        self.admin_badge.setText(badge_text)
         self.start_button.setEnabled(bool(self.selected_route()) and not self.running)
         self.stop_button.setEnabled(self.running or (not STOP_PATH.exists() and log_exists and not exited))
 

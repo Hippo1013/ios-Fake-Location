@@ -20,7 +20,7 @@ a = Analysis(
         ("driver/*.py", "driver"),
         ("init/*.py", "init"),
         ("util/*.py", "util"),
-        ("assets/app_icon.ico", "assets"),
+        ("assets/app_icon.icns", "assets"),
         ("assets/app_icon.png", "assets"),
         ("*_route.txt", "."),
         ("config.yaml", "."),
@@ -30,8 +30,6 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[],
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
     cipher=block_cipher,
     noarchive=False,
 )
@@ -48,8 +46,6 @@ exe = EXE(
     strip=False,
     upx=True,
     console=False,
-    icon="assets/app_icon.ico",
-    uac_admin=True,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
@@ -66,4 +62,14 @@ coll = COLLECT(
     upx=True,
     upx_exclude=[],
     name="FakeLocation",
+)
+
+app = BUNDLE(
+    coll,
+    name="FakeLocation.app",
+    icon="assets/app_icon.icns",
+    bundle_identifier="com.hippo.fakelocation",
+    info_plist={
+        "NSHighResolutionCapable": "True",
+    },
 )

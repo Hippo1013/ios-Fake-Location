@@ -21,7 +21,6 @@ debug = os.environ.get("DEBUG", "").lower() not in ("", "0", "false")
 
 
 coloredlogs.install(level=logging.INFO)
-logging.getLogger("wintun").setLevel(logging.DEBUG if debug else logging.WARNING)
 logging.getLogger("quic").setLevel(logging.DEBUG if debug else logging.WARNING)
 logging.getLogger("asyncio").setLevel(logging.DEBUG if debug else logging.WARNING)
 logging.getLogger("zeroconf").setLevel(logging.DEBUG if debug else logging.WARNING)
@@ -93,7 +92,10 @@ def main():
                     location.clear_location(dvt)
                     logger.info("Location cleared")
         finally:
-            asyncio.run(rsd.close())
+            try:
+                asyncio.run(rsd.close())
+            except RuntimeError as exc:
+                logger.debug(f"RSD close skipped: {exc}")
 
     except KeyboardInterrupt:
         logger.debug("get KeyboardInterrupt (outer)")
