@@ -402,7 +402,8 @@ class DesktopLauncher(QMainWindow):
 
         header = QHBoxLayout()
         title_block = QVBoxLayout()
-        title = QLabel("Fake Location")
+        title = QLabel()
+        title.setText("<font color='#1e293b'>Fake</font> <font color='#8b5cf6'>Location</font>")
         title.setObjectName("title")
         subtitle = QLabel("选择路线，启动虚拟定位，并在这里查看运行日志。")
         subtitle.setObjectName("subtitle")
@@ -420,10 +421,13 @@ class DesktopLauncher(QMainWindow):
         grid.setSpacing(16)
 
         route_card = self.make_card()
+        route_card.setObjectName("routeCard")
         route_layout = QVBoxLayout(route_card)
+        route_layout.setContentsMargins(18, 18, 18, 18)
         route_layout.setSpacing(12)
-        route_title = QLabel("目的地")
-        route_title.setObjectName("cardTitle")
+        route_title = QLabel()
+        route_title.setText("<span style='font-style: italic; color: #2563eb; font-weight: 800;'>SELECT ROUTE</span> <span style='color: #64748b; font-weight: bold;'>/ 目的地</span>")
+        route_title.setObjectName("routeTitle")
         self.route_combo = QComboBox()
         self.route_combo.setMinimumHeight(42)
         for route in self.routes:
@@ -437,24 +441,66 @@ class DesktopLauncher(QMainWindow):
         grid.addWidget(route_card, 0, 0)
 
         config_card = self.make_card()
+        config_card.setObjectName("configCard")
         config_layout = QVBoxLayout(config_card)
+        config_layout.setContentsMargins(18, 18, 18, 18)
         config_layout.setSpacing(10)
-        config_title = QLabel("当前配置")
-        config_title.setObjectName("cardTitle")
-        self.config_summary = QLabel()
-        self.config_summary.setObjectName("configSummary")
-        self.config_summary.setWordWrap(True)
+        config_title = QLabel()
+        config_title.setText("<span style='font-style: italic; color: #059669; font-weight: 800;'>CONFIG SUMMARY</span> <span style='color: #64748b; font-weight: bold;'>/ 当前配置</span>")
+        config_title.setObjectName("configTitle")
+
+        summary_grid = QGridLayout()
+        summary_grid.setSpacing(8)
+        summary_grid.setContentsMargins(0, 4, 0, 4)
+
+        lbl_loc = QLabel("📍 Location:")
+        lbl_loc.setObjectName("summaryKey")
+        self.summary_loc_val = QLabel("未选择")
+        self.summary_loc_val.setObjectName("summaryValue")
+
+        lbl_speed = QLabel("⚡ Speed:")
+        lbl_speed.setObjectName("summaryKey")
+        self.summary_speed_val = QLabel("3.3 m/s")
+        self.summary_speed_val.setObjectName("summaryValue")
+
+        lbl_config_path = QLabel("⚙️ Config:")
+        lbl_config_path.setObjectName("summaryKey")
+        self.summary_path_val = QLabel(str(CONFIG_PATH.name))
+        self.summary_path_val.setObjectName("summaryValue")
+        self.summary_path_val.setToolTip(str(CONFIG_PATH))
+
+        summary_grid.addWidget(lbl_loc, 0, 0)
+        summary_grid.addWidget(self.summary_loc_val, 0, 1)
+        summary_grid.addWidget(lbl_speed, 1, 0)
+        summary_grid.addWidget(self.summary_speed_val, 1, 1)
+        summary_grid.addWidget(lbl_config_path, 2, 0)
+        summary_grid.addWidget(self.summary_path_val, 2, 1)
+
         config_layout.addWidget(config_title)
-        config_layout.addWidget(self.config_summary)
+        config_layout.addLayout(summary_grid)
         grid.addWidget(config_card, 0, 1)
 
         action_card = self.make_card()
+        action_card.setObjectName("actionCard")
         action_layout = QVBoxLayout(action_card)
+        action_layout.setContentsMargins(18, 18, 18, 18)
         action_layout.setSpacing(14)
-        action_title = QLabel("运行控制")
-        action_title.setObjectName("cardTitle")
+        action_title = QLabel()
+        action_title.setText("<span style='font-style: italic; color: #7c3aed; font-weight: 800;'>ACTIVATE</span> <span style='color: #64748b; font-weight: bold;'>/ 运行控制</span>")
+        action_title.setObjectName("actionTitle")
+
+        state_status_layout = QHBoxLayout()
+        state_status_layout.setSpacing(6)
+        state_status_layout.setContentsMargins(0, 0, 0, 0)
+        self.state_dot = QLabel("●")
+        self.state_dot.setObjectName("stateDot")
+        self.state_dot.setFixedWidth(16)
         self.state_label = QLabel()
         self.state_label.setObjectName("stateLabel")
+        self.state_label.setWordWrap(True)
+        state_status_layout.addWidget(self.state_dot)
+        state_status_layout.addWidget(self.state_label)
+
         buttons = QHBoxLayout()
         self.start_button = QPushButton("启动虚拟定位")
         self.start_button.setObjectName("primaryButton")
@@ -465,7 +511,7 @@ class DesktopLauncher(QMainWindow):
         buttons.addWidget(self.start_button)
         buttons.addWidget(self.stop_button)
         action_layout.addWidget(action_title)
-        action_layout.addWidget(self.state_label)
+        action_layout.addLayout(state_status_layout)
         action_layout.addLayout(buttons)
         grid.addWidget(action_card, 0, 2)
 
@@ -479,14 +525,15 @@ class DesktopLauncher(QMainWindow):
         bottom_splitter.setHandleWidth(10)
 
         location_panel = QFrame()
-        location_panel.setObjectName("panel")
+        location_panel.setObjectName("locationPanel")
         location_layout = QVBoxLayout(location_panel)
-        location_layout.setContentsMargins(14, 12, 14, 14)
+        location_layout.setContentsMargins(18, 18, 18, 18)
         location_layout.setSpacing(10)
 
         location_header = QHBoxLayout()
-        location_title = QLabel("实时位置")
-        location_title.setObjectName("sectionTitle")
+        location_title = QLabel()
+        location_title.setText("<span style='font-style: italic; color: #0d9488; font-weight: 800;'>CURRENT POSITION</span> <span style='color: #64748b; font-weight: bold;'>/ 实时位置</span>")
+        location_title.setObjectName("locationTitle")
         location_header.addWidget(location_title)
         location_header.addStretch()
         location_layout.addLayout(location_header)
@@ -497,14 +544,15 @@ class DesktopLauncher(QMainWindow):
         bottom_splitter.addWidget(location_panel)
 
         log_panel = QFrame()
-        log_panel.setObjectName("panel")
+        log_panel.setObjectName("logPanel")
         log_layout = QVBoxLayout(log_panel)
-        log_layout.setContentsMargins(14, 12, 14, 14)
+        log_layout.setContentsMargins(18, 18, 18, 18)
         log_layout.setSpacing(10)
 
         log_header = QHBoxLayout()
-        log_title = QLabel("运行日志")
-        log_title.setObjectName("sectionTitle")
+        log_title = QLabel()
+        log_title.setText("<span style='font-style: italic; color: #475569; font-weight: 800;'>ACTIVITY LOG</span> <span style='color: #64748b; font-weight: bold;'>/ 运行日志</span>")
+        log_title.setObjectName("logTitle")
         self.clear_log_button = QPushButton("清空日志")
         self.clear_log_button.clicked.connect(self.clear_log)
         log_header.addWidget(log_title)
@@ -533,81 +581,200 @@ class DesktopLauncher(QMainWindow):
         log_font_family = "Menlo" if sys.platform == "darwin" else 'Consolas, "Cascadia Mono", monospace'
         stylesheet = """
             QMainWindow {
-                background: #eef3f7;
+                background: qlineargradient(spread:pad, x1:0, y1:0, x2:1, y2:1, stop:0 #f5f3ff, stop:0.5 #eef2ff, stop:1 #ecfdf5);
             }
             QLabel#title {
-                color: #12212f;
-                font-size: 34px;
-                font-weight: 800;
+                font-family: "Trebuchet MS", "SF Pro Display", "PingFang SC";
+                font-size: 28px;
+                font-weight: 900;
             }
-            QLabel#subtitle, QLabel#muted {
-                color: #647586;
-                font-size: 14px;
+            QLabel#subtitle {
+                color: #64748b;
+                font-size: 13px;
+            }
+            QLabel#muted {
+                color: #64748b;
+                font-size: 12px;
             }
             QLabel#badge {
-                color: #155e38;
-                background: #dff5e8;
-                border: 1px solid #a9dfbf;
-                border-radius: 6px;
-                padding: 8px 12px;
-                font-weight: 700;
-            }
-            QFrame#card {
-                background: #ffffff;
-                border: 1px solid #d9e2ea;
+                color: #0f766e;
+                background: rgba(13, 148, 136, 0.1);
+                border: 1px solid rgba(13, 148, 136, 0.2);
                 border-radius: 8px;
+                padding: 6px 12px;
+                font-weight: 600;
+                font-size: 12px;
             }
-            QFrame#panel {
-                background: #ffffff;
-                border: 1px solid #d9e2ea;
-                border-radius: 8px;
+            QFrame#routeCard {
+                background: rgba(255, 255, 255, 0.7);
+                border: 1px solid rgba(255, 255, 255, 0.8);
+                border-top-left-radius: 24px;
+                border-top-right-radius: 8px;
+                border-bottom-right-radius: 24px;
+                border-bottom-left-radius: 8px;
             }
-            QLabel#cardTitle, QLabel#sectionTitle {
-                color: #182735;
-                font-size: 16px;
-                font-weight: 800;
+            QFrame#configCard {
+                background: rgba(255, 255, 255, 0.7);
+                border: 1px solid rgba(255, 255, 255, 0.8);
+                border-top-left-radius: 8px;
+                border-top-right-radius: 24px;
+                border-bottom-right-radius: 8px;
+                border-bottom-left-radius: 24px;
             }
-            QLabel#configSummary, QLabel#stateLabel {
-                color: #223548;
+            QFrame#actionCard {
+                background: rgba(255, 255, 255, 0.7);
+                border: 1px solid rgba(255, 255, 255, 0.8);
+                border-top-left-radius: 20px;
+                border-top-right-radius: 20px;
+                border-bottom-right-radius: 8px;
+                border-bottom-left-radius: 20px;
+            }
+            QFrame#locationPanel {
+                background: rgba(255, 255, 255, 0.75);
+                border: 1px solid rgba(255, 255, 255, 0.8);
+                border-top-left-radius: 12px;
+                border-top-right-radius: 12px;
+                border-bottom-right-radius: 24px;
+                border-bottom-left-radius: 12px;
+            }
+            QFrame#logPanel {
+                background: rgba(255, 255, 255, 0.75);
+                border: 1px solid rgba(255, 255, 255, 0.8);
+                border-top-left-radius: 12px;
+                border-top-right-radius: 24px;
+                border-bottom-right-radius: 12px;
+                border-bottom-left-radius: 12px;
+            }
+            QLabel#routeTitle {
+                color: #2563eb;
+                font-family: "Trebuchet MS", "SF Pro Display", "PingFang SC";
                 font-size: 14px;
-                line-height: 1.35;
+                font-weight: 900;
+            }
+            QLabel#configTitle {
+                color: #059669;
+                font-family: "Trebuchet MS", "SF Pro Display", "PingFang SC";
+                font-size: 14px;
+                font-weight: 900;
+            }
+            QLabel#actionTitle {
+                color: #7c3aed;
+                font-family: "Trebuchet MS", "SF Pro Display", "PingFang SC";
+                font-size: 14px;
+                font-weight: 900;
+            }
+            QLabel#locationTitle {
+                color: #0d9488;
+                font-family: "Trebuchet MS", "SF Pro Display", "PingFang SC";
+                font-size: 14px;
+                font-weight: 900;
+            }
+            QLabel#logTitle {
+                color: #475569;
+                font-family: "Trebuchet MS", "SF Pro Display", "PingFang SC";
+                font-size: 14px;
+                font-weight: 900;
+            }
+            QLabel#summaryKey {
+                color: #64748b;
+                font-family: "SF Pro Display", "PingFang SC";
+                font-weight: 700;
+                font-size: 12px;
+            }
+            QLabel#summaryValue {
+                color: #1e293b;
+                font-family: "SF Pro Display", "PingFang SC";
+                font-weight: 700;
+                font-size: 12px;
+            }
+            QLabel#stateLabel {
+                color: #334155;
+                font-size: 13px;
+                line-height: 1.5;
+            }
+            QLabel#stateDot {
+                font-size: 16px;
             }
             QComboBox {
-                color: #12212f;
-                background: #f8fbfd;
-                border: 1px solid #c6d3df;
-                border-radius: 6px;
-                padding: 8px 10px;
+                color: #1e293b;
+                background: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: 8px;
+                padding: 8px 12px;
                 font-size: 14px;
+            }
+            QComboBox:hover {
+                border-color: #94a3b8;
+            }
+            QComboBox::drop-down {
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 20px;
+                border-left-width: 0px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #ffffff;
+                color: #1e293b;
+                selection-background-color: #e0e7ff;
+                selection-color: #4338ca;
+                border: 1px solid #cbd5e1;
             }
             QPushButton {
-                border-radius: 6px;
+                border-radius: 8px;
                 padding: 10px 16px;
-                font-size: 14px;
-                font-weight: 700;
-                border: 1px solid #c6d3df;
-                color: #172635;
+                font-size: 13px;
+                font-weight: 600;
+                border: 1px solid #cbd5e1;
+                color: #334155;
                 background: #ffffff;
             }
+            QPushButton:hover {
+                background: #f8fafc;
+                border-color: #94a3b8;
+            }
+            QPushButton:pressed {
+                background: #f1f5f9;
+            }
             QPushButton#primaryButton {
-                color: white;
-                background: #176c8f;
-                border-color: #176c8f;
+                color: #ffffff;
+                background: qlineargradient(spread:pad, x1:0, y1:0, x2:1, y2:0, stop:0 #8b5cf6, stop:1 #d946ef);
+                border: none;
+                border-radius: 20px;
+                font-size: 14px;
+                font-weight: 800;
+                min-height: 40px;
+            }
+            QPushButton#primaryButton:hover {
+                background: qlineargradient(spread:pad, x1:0, y1:0, x2:1, y2:0, stop:0 #7c3aed, stop:1 #c084fc);
+            }
+            QPushButton#primaryButton:pressed {
+                background: #6d28d9;
             }
             QPushButton#dangerButton {
-                color: #8a1f1f;
-                background: #fff3f3;
-                border-color: #efb6b6;
+                color: #ffffff;
+                background: #f43f5e;
+                border: none;
+                border-radius: 20px;
+                font-size: 14px;
+                font-weight: 800;
+                min-height: 40px;
+            }
+            QPushButton#dangerButton:hover {
+                background: #fda4af;
+                color: #9f1239;
+            }
+            QPushButton#dangerButton:pressed {
+                background: #e11d48;
             }
             QPushButton:disabled {
-                color: #8b98a5;
-                background: #e8edf2;
-                border-color: #d4dde5;
+                color: #94a3b8;
+                background: #f1f5f9;
+                border-color: #e2e8f0;
             }
             QPlainTextEdit {
-                color: #dce7ef;
-                background: #182330;
-                border: 1px solid #0f1721;
+                color: #334155;
+                background: #f8fafc;
+                border: 1px solid #cbd5e1;
                 border-radius: 8px;
                 padding: 12px;
                 font-family: __LOG_FONT_FAMILY__;
@@ -617,11 +784,11 @@ class DesktopLauncher(QMainWindow):
                 border-radius: 8px;
             }
             QWidget#mapPanel {
-                background: #f4f8fb;
+                background: #f1f5f9;
                 border-radius: 8px;
             }
             QLabel#mapMarker {
-                background: #ff3b30;
+                background: #ff007a;
                 border: 3px solid #ffffff;
                 border-radius: 12px;
             }
@@ -643,11 +810,12 @@ class DesktopLauncher(QMainWindow):
         route_path = PROJECT_DIR / route_file if route_file else None
         speed = self.config.get("v", "?")
         self.route_preview.setText(f"文件: {route_file or '未选择'}")
-        self.config_summary.setText(
-            f"速度: {speed} m/s\n"
-            f"路线: {route_file or '未选择'}\n"
-            f"配置: {CONFIG_PATH}"
-        )
+
+        # Update structured summary values
+        self.summary_loc_val.setText(route_file or "未选择")
+        self.summary_speed_val.setText(f"{speed} m/s")
+        self.summary_path_val.setText(str(CONFIG_PATH.name))
+
         self.start_button.setEnabled(bool(route_path and route_path.exists()) and not self.running)
         if hasattr(self, "map_panel") and not self.current_location:
             self.load_selected_route_preview()
@@ -741,12 +909,16 @@ class DesktopLauncher(QMainWindow):
 
         if self.running:
             state = "运行中。需要停止时请点击停止按钮，不要直接关闭管理员窗口。"
+            self.state_dot.setStyleSheet("color: #22c55e;")
         elif log_exists and exited:
             state = "已退出。可以重新选择路线并启动。"
+            self.state_dot.setStyleSheet("color: #64748b;")
         elif log_exists and not started and self.last_start_time:
             state = "未检测到管理员进程。可能取消了 macOS 管理员授权，或启动被系统拦截。"
+            self.state_dot.setStyleSheet("color: #ef4444;")
         else:
             state = "待启动。请连接并解锁设备，确认已信任此电脑。"
+            self.state_dot.setStyleSheet("color: #64748b;")
 
         self.state_label.setText(state)
         if is_admin():
@@ -836,9 +1008,21 @@ def main() -> int:
     if APP_ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(APP_ICON_PATH)))
     app.setStyle("Fusion")
+
     palette = app.palette()
-    palette.setColor(palette.ColorRole.Highlight, QColor("#176c8f"))
+    palette.setColor(palette.ColorGroup.All, palette.ColorRole.Window, QColor("#f8fafc"))
+    palette.setColor(palette.ColorGroup.All, palette.ColorRole.WindowText, QColor("#0f172a"))
+    palette.setColor(palette.ColorGroup.All, palette.ColorRole.Base, QColor("#ffffff"))
+    palette.setColor(palette.ColorGroup.All, palette.ColorRole.AlternateBase, QColor("#f1f5f9"))
+    palette.setColor(palette.ColorGroup.All, palette.ColorRole.ToolTipBase, QColor("#f8fafc"))
+    palette.setColor(palette.ColorGroup.All, palette.ColorRole.ToolTipText, QColor("#0f172a"))
+    palette.setColor(palette.ColorGroup.All, palette.ColorRole.Text, QColor("#0f172a"))
+    palette.setColor(palette.ColorGroup.All, palette.ColorRole.Button, QColor("#ffffff"))
+    palette.setColor(palette.ColorGroup.All, palette.ColorRole.ButtonText, QColor("#0f172a"))
+    palette.setColor(palette.ColorGroup.All, palette.ColorRole.Highlight, QColor("#6366f1"))
+    palette.setColor(palette.ColorGroup.All, palette.ColorRole.HighlightedText, QColor("#ffffff"))
     app.setPalette(palette)
+
     window = DesktopLauncher()
     window.show()
     return app.exec()
