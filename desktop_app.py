@@ -1,3 +1,5 @@
+import json
+import math
 import os
 import re
 import shlex
@@ -7,10 +9,12 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlencode
 
 import yaml
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer, Qt, QUrl
 from PySide6.QtGui import QColor, QFont, QIcon, QTextCursor
+from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -23,13 +27,20 @@ from PySide6.QtWidgets import (
     QPushButton,
     QPlainTextEdit,
     QSizePolicy,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
+from run import bd09Towgs84
+from util import route as route_utils
+
 
 ENV_NAME = "RealRun"
 PRIVILEGED_HELPER_PATH = Path("/usr/local/libexec/fake-location/privileged_runner")
+MAP_REFRESH_INTERVAL_SECONDS = 8.0
+MAP_RECENTER_EDGE_FRACTION = 0.38
+MAP_ZOOM = 16
 
 
 def has_project_files(path: Path) -> bool:
@@ -128,6 +139,7 @@ CONFIG_PATH = PROJECT_DIR / "config.yaml"
 STATE_DIR = PROJECT_DIR / ".desktop_state"
 LOG_PATH = STATE_DIR / "run.log"
 STOP_PATH = STATE_DIR / "stop.request"
+LOCATION_PATH = STATE_DIR / "current_location.json"
 RUNNER_PATH = PROJECT_DIR / "desktop_runner.py"
 APP_ICON_PATH = PROJECT_DIR / "assets" / "app_icon.png"
 if not APP_ICON_PATH.exists():
@@ -238,6 +250,113 @@ def scan_routes() -> list[RouteOption]:
     return routes
 
 
+class AppleMapPanel(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("mapPanel")
+        self.center_lat: float | None = None
+        self.center_lng: float | None = None
+        self.last_recenter_time = 0.0
+
+        self.web_view = QWebEngineView(self)
+        self.web_view.setObjectName("mapView")
+
+        self.marker = QLabel(self)
+        self.marker.setObjectName("mapMarker")
+        self.marker.setFixedSize(24, 24)
+        self.marker.hide()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.web_view.setGeometry(self.rect())
+        if self.center_lat is not None and self.center_lng is not None:
+            self.update_marker_geometry()
+
+    def apple_maps_url(self, lat: float, lng: float) -> str:
+        query = urlencode({
+            "center": f"{lat:.7f},{lng:.7f}",
+            "z": str(MAP_ZOOM),
+            "map": "explore",
+        })
+        return f"https://maps.apple.com/frame?{query}"
+
+    def set_center(self, lat: float, lng: float, *, force: bool = False) -> None:
+        if (
+            not force
+            and self.center_lat is not None
+            and self.center_lng is not None
+            and abs(lat - self.center_lat) < 0.0000001
+            and abs(lng - self.center_lng) < 0.0000001
+        ):
+            return
+
+        self.center_lat = lat
+        self.center_lng = lng
+        self.last_recenter_time = time.time()
+        self.web_view.setUrl(QUrl(self.apple_maps_url(lat, lng)))
+        self.update_marker_geometry(lat, lng)
+
+    def set_position(self, lat: float, lng: float) -> None:
+        if self.center_lat is None or self.center_lng is None:
+            self.set_center(lat, lng, force=True)
+            return
+
+        if self.should_recenter(lat, lng):
+            self.set_center(lat, lng)
+            return
+
+        self.update_marker_geometry(lat, lng)
+
+    def should_recenter(self, lat: float, lng: float) -> bool:
+        width = max(1, self.width())
+        height = max(1, self.height())
+        dx, dy = self.projected_offset(lat, lng)
+        near_edge = (
+            abs(dx) > width * MAP_RECENTER_EDGE_FRACTION
+            or abs(dy) > height * MAP_RECENTER_EDGE_FRACTION
+        )
+        return near_edge and time.time() - self.last_recenter_time >= MAP_REFRESH_INTERVAL_SECONDS
+
+    def update_marker_geometry(self, lat: float | None = None, lng: float | None = None) -> None:
+        if self.center_lat is None or self.center_lng is None:
+            return
+
+        if lat is None:
+            lat = self.center_lat
+        if lng is None:
+            lng = self.center_lng
+
+        width = max(1, self.width())
+        height = max(1, self.height())
+        dx, dy = self.projected_offset(lat, lng)
+        marker_width = self.marker.width()
+        marker_height = self.marker.height()
+        x = width / 2 + dx - marker_width / 2
+        y = height / 2 + dy - marker_height / 2
+        x = max(8, min(width - marker_width - 8, round(x)))
+        y = max(8, min(height - marker_height - 8, round(y)))
+        self.marker.move(int(x), int(y))
+        self.marker.show()
+        self.marker.raise_()
+
+    def projected_offset(self, lat: float, lng: float) -> tuple[float, float]:
+        assert self.center_lat is not None
+        assert self.center_lng is not None
+        x, y = self.project(lat, lng)
+        center_x, center_y = self.project(self.center_lat, self.center_lng)
+        return x - center_x, y - center_y
+
+    @staticmethod
+    def project(lat: float, lng: float) -> tuple[float, float]:
+        lat = max(-85.05112878, min(85.05112878, lat))
+        scale = 256 * (2 ** MAP_ZOOM)
+        siny = math.sin(math.radians(lat))
+        siny = max(-0.9999, min(0.9999, siny))
+        x = (lng + 180.0) / 360.0 * scale
+        y = (0.5 - math.log((1 + siny) / (1 - siny)) / (4 * math.pi)) * scale
+        return x, y
+
+
 class DesktopLauncher(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -246,12 +365,14 @@ class DesktopLauncher(QMainWindow):
         self.log_offset = 0
         self.running = False
         self.last_start_time = 0.0
+        self.current_location: dict | None = None
+        self.last_location_mtime = 0.0
 
         self.setWindowTitle("Fake Location")
         if APP_ICON_PATH.exists():
             self.setWindowIcon(QIcon(str(APP_ICON_PATH)))
-        self.resize(1080, 720)
-        self.setMinimumSize(920, 620)
+        self.resize(1180, 760)
+        self.setMinimumSize(980, 660)
 
         STATE_DIR.mkdir(exist_ok=True)
         self.build_ui()
@@ -267,6 +388,11 @@ class DesktopLauncher(QMainWindow):
         self.status_timer.setInterval(1500)
         self.status_timer.timeout.connect(self.refresh_run_state)
         self.status_timer.start()
+
+        self.location_timer = QTimer(self)
+        self.location_timer.setInterval(1000)
+        self.location_timer.timeout.connect(self.refresh_live_location)
+        self.location_timer.start()
 
     def build_ui(self) -> None:
         root = QWidget()
@@ -348,6 +474,34 @@ class DesktopLauncher(QMainWindow):
         grid.setColumnStretch(2, 2)
         layout.addLayout(grid)
 
+        bottom_splitter = QSplitter(Qt.Orientation.Horizontal)
+        bottom_splitter.setChildrenCollapsible(False)
+        bottom_splitter.setHandleWidth(10)
+
+        location_panel = QFrame()
+        location_panel.setObjectName("panel")
+        location_layout = QVBoxLayout(location_panel)
+        location_layout.setContentsMargins(14, 12, 14, 14)
+        location_layout.setSpacing(10)
+
+        location_header = QHBoxLayout()
+        location_title = QLabel("实时位置")
+        location_title.setObjectName("sectionTitle")
+        location_header.addWidget(location_title)
+        location_header.addStretch()
+        location_layout.addLayout(location_header)
+
+        self.map_panel = AppleMapPanel()
+        self.map_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        location_layout.addWidget(self.map_panel, stretch=1)
+        bottom_splitter.addWidget(location_panel)
+
+        log_panel = QFrame()
+        log_panel.setObjectName("panel")
+        log_layout = QVBoxLayout(log_panel)
+        log_layout.setContentsMargins(14, 12, 14, 14)
+        log_layout.setSpacing(10)
+
         log_header = QHBoxLayout()
         log_title = QLabel("运行日志")
         log_title.setObjectName("sectionTitle")
@@ -356,12 +510,16 @@ class DesktopLauncher(QMainWindow):
         log_header.addWidget(log_title)
         log_header.addStretch()
         log_header.addWidget(self.clear_log_button)
-        layout.addLayout(log_header)
+        log_layout.addLayout(log_header)
 
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        layout.addWidget(self.log_view, stretch=1)
+        log_layout.addWidget(self.log_view, stretch=1)
+        bottom_splitter.addWidget(log_panel)
+        bottom_splitter.setSizes([560, 560])
+
+        layout.addWidget(bottom_splitter, stretch=1)
 
         self.setCentralWidget(root)
 
@@ -395,6 +553,11 @@ class DesktopLauncher(QMainWindow):
                 font-weight: 700;
             }
             QFrame#card {
+                background: #ffffff;
+                border: 1px solid #d9e2ea;
+                border-radius: 8px;
+            }
+            QFrame#panel {
                 background: #ffffff;
                 border: 1px solid #d9e2ea;
                 border-radius: 8px;
@@ -450,6 +613,18 @@ class DesktopLauncher(QMainWindow):
                 font-family: __LOG_FONT_FAMILY__;
                 font-size: 12px;
             }
+            QWebEngineView#mapView {
+                border-radius: 8px;
+            }
+            QWidget#mapPanel {
+                background: #f4f8fb;
+                border-radius: 8px;
+            }
+            QLabel#mapMarker {
+                background: #ff3b30;
+                border: 3px solid #ffffff;
+                border-radius: 12px;
+            }
         """
         self.setStyleSheet(stylesheet.replace("__LOG_FONT_FAMILY__", log_font_family))
         self.log_view.setFont(QFont("Menlo" if sys.platform == "darwin" else "Consolas", 10))
@@ -461,6 +636,7 @@ class DesktopLauncher(QMainWindow):
             self.route_combo.setCurrentIndex(index)
         self.update_route_preview()
         self.refresh_run_state()
+        self.load_selected_route_preview()
 
     def update_route_preview(self) -> None:
         route_file = self.selected_route()
@@ -473,6 +649,8 @@ class DesktopLauncher(QMainWindow):
             f"配置: {CONFIG_PATH}"
         )
         self.start_button.setEnabled(bool(route_path and route_path.exists()) and not self.running)
+        if hasattr(self, "map_panel") and not self.current_location:
+            self.load_selected_route_preview()
 
     def selected_route(self) -> str:
         return self.route_combo.currentData() or ""
@@ -499,15 +677,19 @@ class DesktopLauncher(QMainWindow):
             QMessageBox.critical(
                 self,
                 "启动失败",
-                f"没有找到可用的 Python。请确认 {ENV_NAME} 环境存在，或从 Anaconda Prompt 启动本程序。",
+                f"没有找到可用的 Python。请确认 {ENV_NAME} 环境存在，或从 Terminal 启动本程序。",
             )
             return
 
         self.save_selected_route()
         STOP_PATH.unlink(missing_ok=True)
+        LOCATION_PATH.unlink(missing_ok=True)
+        self.current_location = None
+        self.last_location_mtime = 0.0
         LOG_PATH.parent.mkdir(exist_ok=True)
         LOG_PATH.write_text("", encoding="utf-8")
         self.log_offset = 0
+        self.load_selected_route_preview()
 
         args = [
             str(runner_python),
@@ -574,6 +756,51 @@ class DesktopLauncher(QMainWindow):
         self.admin_badge.setText(badge_text)
         self.start_button.setEnabled(bool(self.selected_route()) and not self.running)
         self.stop_button.setEnabled(self.running or (not STOP_PATH.exists() and log_exists and not exited))
+
+    def selected_route_preview_location(self) -> tuple[float, float] | None:
+        route_file = self.selected_route()
+        if not route_file:
+            return None
+        route_path = PROJECT_DIR / route_file
+        if not route_path.exists():
+            return None
+        try:
+            points = route_utils.parse_route(route_path.read_text(encoding="utf-8-sig"))
+        except (OSError, SyntaxError, ValueError):
+            return None
+        if not points:
+            return None
+        position = bd09Towgs84(points[0])
+        return position["lat"], position["lng"]
+
+    def load_selected_route_preview(self) -> None:
+        if not hasattr(self, "map_panel"):
+            return
+        location = self.selected_route_preview_location()
+        if location is None:
+            return
+        lat, lng = location
+        self.map_panel.set_center(lat, lng, force=True)
+
+    def refresh_live_location(self) -> None:
+        if not LOCATION_PATH.exists():
+            if self.current_location is None:
+                self.load_selected_route_preview()
+            return
+
+        try:
+            stat = LOCATION_PATH.stat()
+            if stat.st_mtime == self.last_location_mtime:
+                return
+            location = json.loads(LOCATION_PATH.read_text(encoding="utf-8"))
+            lat = float(location["lat"])
+            lng = float(location["lng"])
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+            return
+
+        self.last_location_mtime = stat.st_mtime
+        self.current_location = location
+        self.map_panel.set_position(lat, lng)
 
     def refresh_log(self) -> None:
         if not LOG_PATH.exists():

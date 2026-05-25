@@ -44,6 +44,8 @@ def wait_for_process(process: subprocess.Popen, log_file, stop_path: Path) -> in
 def run(project_dir: Path, env_name: str, log_path: Path, stop_path: Path) -> int:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     stop_path.unlink(missing_ok=True)
+    location_path = log_path.parent / "current_location.json"
+    location_path.unlink(missing_ok=True)
 
     command_file = log_path.parent / "run_main.sh"
     command_file.write_text(
@@ -52,6 +54,7 @@ def run(project_dir: Path, env_name: str, log_path: Path, stop_path: Path) -> in
             "set -e",
             'export REALRUN_NONINTERACTIVE="1"',
             f"export REALRUN_STOP_PATH={shlex.quote(str(stop_path))}",
+            f"export REALRUN_LOCATION_PATH={shlex.quote(str(location_path))}",
             f"cd {shlex.quote(str(project_dir))}",
             f"exec {shlex.quote(sys.executable)} main.py",
             "",
@@ -63,12 +66,14 @@ def run(project_dir: Path, env_name: str, log_path: Path, stop_path: Path) -> in
     env = os.environ.copy()
     env["REALRUN_NONINTERACTIVE"] = "1"
     env["REALRUN_STOP_PATH"] = str(stop_path)
+    env["REALRUN_LOCATION_PATH"] = str(location_path)
 
     with log_path.open("a", encoding="utf-8", errors="replace") as log_file:
         log_file.write(f"\n=== Desktop runner started at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
         log_file.write(f"Project: {project_dir}\n")
         log_file.write(f"Env: {env_name}\n")
         log_file.write(f"Python: {sys.executable}\n")
+        log_file.write(f"Live location: {location_path}\n")
         log_file.write(f"Command file: {command_file}\n\n")
         log_file.flush()
 

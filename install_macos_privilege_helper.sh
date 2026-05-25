@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 
-PROJECT_DIR="${0:A:h}"
+PROJECT_DIR="${PROJECT_DIR_OVERRIDE:-${0:A:h}}"
 HELPER_DIR="/usr/local/libexec/fake-location"
 HELPER_PATH="$HELPER_DIR/privileged_runner"
 SUDOERS_PATH="/etc/sudoers.d/fake-location-realrun"

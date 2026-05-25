@@ -6,6 +6,7 @@ automatically run the route
 """修正坐标误差，百度取点使用 BD-09 坐标系，iOS使用 WGS-09 坐标系，进行转换"""
 import math
 import os
+import json
 import time
 import random
 from pathlib import Path
@@ -23,6 +24,24 @@ def stop_requested() -> bool:
 def raise_if_stop_requested() -> None:
     if stop_requested():
         raise KeyboardInterrupt
+
+
+def write_current_location(position: dict) -> None:
+    location_path = os.environ.get("REALRUN_LOCATION_PATH")
+    if not location_path:
+        return
+
+    payload = {
+        "lat": position["lat"],
+        "lng": position["lng"],
+        "source": "simulated",
+        "timestamp": time.time(),
+    }
+    path = Path(location_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    tmp_path.replace(path)
 
 def bd09Towgs84(position):
     wgs_p = {}
@@ -155,7 +174,9 @@ def run1(dvt, loc: list, v, dt=0.2):
     for i in fixedLoc:
         raise_if_stop_requested()
         # utils.setLoc(bd09Towgs84(i))
-        location.set_location(dvt, **bd09Towgs84(i))
+        current_position = bd09Towgs84(i)
+        location.set_location(dvt, **current_position)
+        write_current_location(current_position)
         while time.time()-clock < dt:
             raise_if_stop_requested()
             time.sleep(0.01)
