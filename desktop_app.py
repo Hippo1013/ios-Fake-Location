@@ -237,6 +237,8 @@ def route_display_name(file_name: str) -> str:
     stem = Path(file_name).stem
     if stem.endswith("_route"):
         stem = stem[:-6]
+    if stem.isupper():
+        return stem
     return re.sub(r"(?<!^)(?=[A-Z])", " ", stem).strip() or file_name
 
 
