@@ -1,113 +1,106 @@
-import _thread
 import asyncio
 import logging
+import math
 import os
 import signal
-import threading
-import time
 from pathlib import Path
 
 import coloredlogs
 
-import config
-import run
-from driver import location
-from init import init, route, tunnel
-from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
-from pymobiledevice3.services.dvt.dvt_secure_socket_proxy import DvtSecureSocketProxyService
+from util.environment import check_environment
+from util.runtime import status, stop_requested
 
 
-debug = os.environ.get("DEBUG", "").lower() not in ("", "0", "false")
-
-
-coloredlogs.install(level=logging.INFO)
-logging.getLogger("quic").setLevel(logging.DEBUG if debug else logging.WARNING)
-logging.getLogger("asyncio").setLevel(logging.DEBUG if debug else logging.WARNING)
-logging.getLogger("zeroconf").setLevel(logging.DEBUG if debug else logging.WARNING)
-logging.getLogger("parso.cache").setLevel(logging.DEBUG if debug else logging.WARNING)
-logging.getLogger("parso.cache.pickle").setLevel(logging.DEBUG if debug else logging.WARNING)
-logging.getLogger("parso.python.diff").setLevel(logging.DEBUG if debug else logging.WARNING)
-logging.getLogger("humanfriendly.prompts").setLevel(logging.DEBUG if debug else logging.WARNING)
-logging.getLogger("blib2to3.pgen2.driver").setLevel(logging.DEBUG if debug else logging.WARNING)
-logging.getLogger("urllib3.connectionpool").setLevel(logging.DEBUG if debug else logging.WARNING)
-
-
-def start_desktop_stop_monitor(logger: logging.Logger) -> None:
-    stop_path_value = os.environ.get("REALRUN_STOP_PATH")
-    if not stop_path_value:
-        return
-
-    stop_path = Path(stop_path_value)
-
-    def monitor_stop_request() -> None:
-        while True:
-            if stop_path.exists():
-                logger.info("Stop requested from desktop app")
-                _thread.interrupt_main()
-                return
-            time.sleep(0.5)
-
-    threading.Thread(target=monitor_stop_request, daemon=True).start()
-
-
-def main():
-    logger = logging.getLogger(__name__)
-    coloredlogs.install(level=logging.DEBUG if debug else logging.INFO)
-    logger.setLevel(logging.DEBUG if debug else logging.INFO)
-    start_desktop_stop_monitor(logger)
-
-    device_version = init.init()
-    logger.info("init done")
-
-    tunnel_handle = None
-    if os.environ.get("REALRUN_STOP_PATH"):
-        original_sigint_handler = signal.getsignal(signal.SIGINT)
-    else:
-        original_sigint_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
+async def simulate(session, points, speed) -> None:
+    import run
 
     try:
-        logger.info("starting tunnel")
-        tunnel_handle, address, port = tunnel.tunnel(device_version)
-        logger.info("tunnel started")
-        logger.debug(f"tunnel address: {address}, port: {port}")
-
-        loc = route.get_route()
-        logger.info(f"got route from {config.config.routeConfig}")
-
-        rsd = RemoteServiceDiscoveryService((address, port))
-        asyncio.run(rsd.connect())
-        try:
-            with DvtSecureSocketProxyService(rsd) as dvt:
-                try:
-                    print(f"Simulation started at about {config.config.v} m/s")
-                    print("The route will loop until you press Ctrl+C")
-                    print("Do not close the terminal directly or cleanup may not run")
-                    run.run(dvt, loc, config.config.v)
-                except KeyboardInterrupt:
-                    logger.debug("get KeyboardInterrupt (inner)")
-                finally:
-                    if tunnel_handle is not None:
-                        logger.debug(f"Is tunnel alive? {tunnel_handle.is_alive()}")
-                    logger.debug("Start to clear location")
-                    location.clear_location(dvt)
-                    logger.info("Location cleared")
-        finally:
-            try:
-                asyncio.run(rsd.close())
-            except RuntimeError as exc:
-                logger.debug(f"RSD close skipped: {exc}")
-
-    except KeyboardInterrupt:
-        logger.debug("get KeyboardInterrupt (outer)")
+        await run.run(session, points, speed)
     finally:
-        signal.signal(signal.SIGINT, original_sigint_handler)
-        if tunnel_handle is not None:
-            logger.debug(f"Is tunnel alive? {tunnel_handle.is_alive()}")
-            logger.debug("terminating tunnel process")
-            tunnel_handle.terminate()
-            logger.info("tunnel process terminated")
-        print("Bye")
+        if session.attempted:
+            status("stopping", "正在清除模拟位置……")
+            try:
+                await session.clear()
+            except Exception as exc:
+                raise RuntimeError(
+                    "清除模拟位置失败，无法确认手机已恢复真实定位。"
+                    "请重新连接后重试；若仍未恢复，请重启手机。"
+                ) from exc
+            value = os.environ.get("REALRUN_LOCATION_PATH")
+            if value:
+                Path(value).unlink(missing_ok=True)
+            print("已发送清除模拟位置请求。", flush=True)
+
+
+async def run_session() -> None:
+    import config
+    from driver.backend import open_location_session
+    from init import init, route
+
+    points = route.get_route()
+    speed = float(config.config.v)
+    if len(points) < 2 or not math.isfinite(speed) or not 0 < speed < 60:
+        raise ValueError("路线至少需要两个坐标，速度必须大于 0 且小于 60 m/s。")
+    device = await init.init()
+    image_dir = Path(getattr(config.config, "imageDir", "DeveloperDiskImage"))
+    async with open_location_session(device, image_dir=image_dir) as session:
+        print(f"路线：{config.config.routeConfig}，速度约 {speed} m/s", flush=True)
+        await simulate(session, points, speed)
+
+
+async def wait_for_stop(stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        if stop_requested():
+            stop.set()
+            return
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=0.25)
+        except TimeoutError:
+            pass
+
+
+async def async_main() -> int:
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+    worker = asyncio.create_task(run_session())
+    monitor = asyncio.create_task(wait_for_stop(stop))
+    try:
+        done, _ = await asyncio.wait((worker, monitor), return_when=asyncio.FIRST_COMPLETED)
+        if monitor in done and not worker.done():
+            # Cancel once only; its finally blocks retain time to clear the device.
+            worker.cancel()
+        try:
+            await worker
+        except asyncio.CancelledError:
+            pass
+        status("stopped", "已停止，定位连接已关闭。")
+        return 0
+    except Exception as exc:
+        logging.exception("定位运行失败")
+        status("error", f"定位失败：{type(exc).__name__}: {exc}")
+        return 1
+    finally:
+        monitor.cancel()
+        await asyncio.gather(monitor, return_exceptions=True)
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.remove_signal_handler(sig)
+
+
+def main() -> int:
+    debug = os.environ.get("DEBUG", "").lower() not in ("", "0", "false")
+    coloredlogs.install(level=logging.DEBUG if debug else logging.INFO)
+    for name in ("quic", "asyncio", "zeroconf", "parso", "urllib3"):
+        logging.getLogger(name).setLevel(logging.DEBUG if debug else logging.WARNING)
+    try:
+        check_environment()
+        return asyncio.run(async_main())
+    except Exception as exc:
+        logging.exception("启动失败")
+        status("error", f"启动失败：{exc}")
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

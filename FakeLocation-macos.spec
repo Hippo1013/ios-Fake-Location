@@ -26,6 +26,7 @@ a = Analysis(
         ("assets/app_icon.png", "assets"),
         ("*_route.txt", "."),
         ("config.yaml", "."),
+        ("requirements.txt", "."),
     ],
     hiddenimports=hiddenimports,
     hookspath=[],

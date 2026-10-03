@@ -1,6 +1,6 @@
 # Fake Location for macOS
 
-Fake Location is a desktop launcher and Python runner for iOS/iPadOS 17+ location simulation. The core virtual location flow is unchanged: the app connects to a trusted device with `pymobiledevice3`, starts the tunnel, reads the selected route, sends simulated coordinates, and clears location on stop.
+Fake Location is a desktop launcher and Python runner for iOS/iPadOS location simulation. The app connects to a trusted device with `pymobiledevice3 11.20.2`, automatically selects classic USB or a no-root RSD tunnel, prepares its Developer Disk Image, and sends simulated coordinates through the appropriate async location service. Stopping clears simulated location before closing the connection.
 
 This branch focuses on a native macOS workflow. Earlier desktop prototype files that are not used on macOS have been removed.
 
@@ -10,7 +10,10 @@ This branch focuses on a native macOS workflow. Earlier desktop prototype files 
 - `RealRun` conda environment setup script.
 - Route selection and `config.yaml` update from the GUI.
 - Waits for an unlocked trusted iPhone or iPad instead of exiting when no device is connected.
-- Optional passwordless helper for repeated starts without retyping the administrator password.
+- USB startup without administrator permission.
+- Automatic classic USB support for iOS 16 and earlier, and RSD/DVT support for iOS 17+.
+- Automatic developer image preparation, including Cryptex1 for iOS 27 / iPhone 18.
+- Explicit startup, image preparation, simulation, cleanup, and failure states.
 - Live `实时位置` panel backed by Apple Maps.
 - Local marker overlay for live movement, so most coordinate updates do not reload the map.
 - Runtime logs and live coordinate state under `.desktop_state/`.
@@ -19,10 +22,10 @@ This branch focuses on a native macOS workflow. Earlier desktop prototype files 
 
 - macOS with Miniconda or Anaconda
 - One connected iPhone or iPad
-- iOS or iPadOS 17 or newer
+- An iOS/iPadOS version with a compatible developer image and location service (see compatibility below)
 - Device unlocked and trusted by this computer
-- Developer Mode enabled on the device
-- Administrator permission when starting simulation
+- Developer Mode enabled on iOS/iPadOS 16 or newer; older versions have no such switch
+- Internet access for the first developer image download and device personalization
 
 Only connect one iPhone or iPad at a time.
 
@@ -65,7 +68,7 @@ python desktop_app.py
 
 1. Select a route from the destination list.
 2. Click `启动虚拟定位`.
-3. Approve the macOS administrator prompt, unless the optional passwordless helper is installed.
+3. Wait for connection and developer image preparation. No administrator prompt is needed.
 4. Watch the live virtual coordinate on the Apple Maps panel and review logs in the app.
 5. Click `停止` to request cleanup and stop the simulation.
 
@@ -95,32 +98,43 @@ That directory stores the active `config.yaml`, route files, runtime logs, and l
 
 If the location does not restore after an abnormal exit, reboot the iPhone or iPad.
 
-## Optional Passwordless Start
+## Developer Mode and New iPhones
 
-By default, macOS asks for an administrator password each time the simulation starts because the tunnel needs root privileges. To avoid repeated prompts, install the narrow passwordless helper once:
-
-```shell
-./install_macos_privilege_helper.sh
-```
-
-This asks for an administrator password during installation, then creates:
-
-```text
-/usr/local/libexec/fake-location/privileged_runner
-/etc/sudoers.d/fake-location-realrun
-```
-
-After that, the desktop app first tries passwordless `sudo -n` through this helper. If the helper is missing or not allowed, it falls back to the normal macOS administrator prompt.
-
-If you move the project folder, run the install script again from the new path so the helper records the updated project location.
-
-The helper is intentionally scoped to the current Fake Location project path and the packaged app support project path. Remove it with:
+On iOS/iPadOS 16 or newer, enable **Settings → Privacy & Security → Developer Mode** on the iPhone, restart it when prompted, unlock it, and confirm **Turn On**. If the switch is absent, connect and trust this Mac, then reveal it from `RealRun`:
 
 ```shell
-./uninstall_macos_privilege_helper.sh
+python -m pymobiledevice3 amfi reveal-developer-mode
 ```
 
-Security note: the helper grants passwordless root execution for the installed wrapper only. Keep this project directory and the app support copy writable only by trusted users, because the runner is Python code. Remove the helper if you do not want that local privilege shortcut.
+This only reveals the switch. Enabling Developer Mode and confirming the restart remain manual steps.
+
+For iOS 27 and newer, developer images are prepared as Cryptex1 over RSD. iOS 17–26 use the personalized-image flow; iOS 16 and earlier use classic version-matched developer images. Existing images are reused. An image download or personalization error stops startup and appears in the log; the app does not uninstall existing images or reset device settings to recover.
+
+`requirements.txt` is the dependency source. Run `./setup_realrun_macos.sh` when upgrading the app. The packaged launcher selects `RealRun` explicitly and refuses a mismatched communication-library version.
+
+## Compatibility
+
+The connection path is selected automatically; the app no longer rejects systems older than iOS 17. A working Apple developer service and a compatible image are still required, so this is not a guarantee for every historical device or future iOS release.
+
+| iOS / iPadOS | Connection and location service | Developer image | Verification |
+| --- | --- | --- | --- |
+| 15 and earlier | Classic USB / `com.apple.dt.simulatelocation`; no Developer Mode check | Matching classic DDI | Automated routing and protocol tests; no old-device test yet |
+| 16.x | Classic USB / `com.apple.dt.simulatelocation`; Developer Mode required | Matching classic DDI | Automated routing and protocol tests; no old-device test yet |
+| 17.0–17.3.x | Upstream macOS native RSD fallback / DVT | Personalized DDI | Automated routing tests; no device test yet |
+| 17.4–26.x | In-process USB userspace RSD / DVT | Personalized DDI | Automated routing tests; no device test yet |
+| 27.x | In-process USB userspace RSD / DVT | Cryptex1 DDI | iPhone 18 Pro / iOS 27.0.1: location change and restoration confirmed on 2026-10-03 |
+
+Classic images are taken from the local Xcode installation or downloaded from the upstream image repository. If a historical version has no downloadable image, put a matching `DeveloperDiskImage.dmg` and `DeveloperDiskImage.dmg.signature` in the configured `imageDir`, optionally under a `major.minor` subdirectory (for example `DeveloperDiskImage/12.5/`). Absolute `imageDir` paths also work. In the packaged app, relative paths resolve against the active Application Support project directory. Images are never substituted across OS versions to force a mount.
+
+Upstream references: [location and image commands](https://doronz88.github.io/pymobiledevice3/guides/cli-recipes/), [RSD transport support](https://doronz88.github.io/pymobiledevice3/guides/ios17-tunnels/).
+
+## Stopping and Failures
+
+Click **停止** and wait for cleanup before closing the window. `Ctrl+C` and `SIGTERM` also request cleanup in CLI mode. The map reports coordinates successfully sent to iOS, not independent GPS readback. Check the phone's map to verify the visible result.
+
+If USB disconnects or cleanup fails, the app reports that restoration could not be confirmed. Reconnect and retry; reboot the phone if the simulated location persists. Developer Mode and the developer image are not removed on stop; the app closes its own DVT and tunnel sessions.
+
+Older installations may still have the optional privileged helper. This version does not call it or change its system permissions. Its uninstall script remains available for manual removal.
 
 ## Build macOS App
 
@@ -128,7 +142,7 @@ Security note: the helper grants passwordless root execution for the installed w
 ./build_desktop_app_macos.sh
 ```
 
-The app is generated at:
+The build uses a temporary system directory for intermediate files and cleans it on exit. The app is generated at:
 
 ```text
 dist/FakeLocation.app
@@ -147,7 +161,7 @@ The desktop launcher is recommended on macOS. To run the core flow directly:
 
 ```shell
 conda activate RealRun
-sudo python main.py
+python main.py
 ```
 
 Stop with `Ctrl+C` so the cleanup step can clear the simulated location.
@@ -158,3 +172,17 @@ Stop with `Ctrl+C` so the cleanup step can clear the simulated location.
 - Route files use the `*_route.txt` pattern.
 - The desktop launcher automatically updates `routeConfig` in `config.yaml`.
 - Route files are BD-09 source coordinates. The runner converts them to WGS-84 before sending coordinates to iOS.
+- `imageDir` optionally supplies local classic developer images for iOS 16 and earlier.
+
+## Validation
+
+Run runtime regression tests in `RealRun`:
+
+```shell
+PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -v
+python -m pip check
+```
+
+Tests cover version-based backend selection, legacy Developer Mode handling and wire protocol, local image pairs, cancelled startup, failed sends, stale image state, device selection, route-coordinate publication, and cleanup. They do not replace real-device verification.
+
+The worker uses `REALRUN_STOP_PATH`, `REALRUN_LOCATION_PATH`, and `REALRUN_STATUS_PATH` for its stop request, last successfully sent coordinate, and phase/error state. The desktop runner sets them automatically under `.desktop_state/`; `runner.lock` prevents duplicate workers in the same runtime directory.

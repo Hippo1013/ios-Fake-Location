@@ -3,7 +3,8 @@ run.py
 automatically run the route
 """
 
-"""修正坐标误差，百度取点使用 BD-09 坐标系，iOS使用 WGS-09 坐标系，进行转换"""
+"""修正坐标误差，百度取点使用 BD-09 坐标系，iOS使用 WGS-84 坐标系，进行转换"""
+import asyncio
 import math
 import os
 import json
@@ -14,16 +15,6 @@ from pathlib import Path
 from geopy.distance import geodesic
 
 from driver import location
-
-
-def stop_requested() -> bool:
-    stop_path = os.environ.get("REALRUN_STOP_PATH")
-    return bool(stop_path and Path(stop_path).exists())
-
-
-def raise_if_stop_requested() -> None:
-    if stop_requested():
-        raise KeyboardInterrupt
 
 
 def write_current_location(position: dict) -> None:
@@ -165,27 +156,25 @@ def fixLockT(loc: list, v, dt):
             t += dt
     return fixedLoc
 
-def run1(dvt, loc: list, v, dt=0.2):
+async def run1(dvt, loc: list, v, dt=0.2):
     fixedLoc = fixLockT(loc, v, dt)
     nList = (5, 6, 7, 8, 9)
     n = nList[random.randint(0, len(nList)-1)]
+    if not fixedLoc:
+        raise ValueError("路线没有可发送的坐标。")
     fixedLoc = randLoc(fixedLoc, n=n)  # a path will be divided into n parts for random route
-    clock = time.time()
+    clock = time.monotonic()
     for i in fixedLoc:
-        raise_if_stop_requested()
         # utils.setLoc(bd09Towgs84(i))
         current_position = bd09Towgs84(i)
-        location.set_location(dvt, **current_position)
+        await location.set_location(dvt, **current_position)
         write_current_location(current_position)
-        while time.time()-clock < dt:
-            raise_if_stop_requested()
-            time.sleep(0.01)
-        clock = time.time()
+        await asyncio.sleep(max(0, dt - (time.monotonic() - clock)))
+        clock = time.monotonic()
 
-def run(dvt, loc: list, v, d=15):
+async def run(dvt, loc: list, v, d=15):
     random.seed(time.time())
     while True:
-        raise_if_stop_requested()
         vRand = 1000/(1000/v-(2*random.random()-1)*d)
-        run1(dvt, loc, vRand)
+        await run1(dvt, loc, vRand)
         print("跑完一圈了")

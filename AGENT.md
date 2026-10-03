@@ -13,13 +13,18 @@ This project is the macOS desktop branch of Fake Location. Keep changes focused 
 ## Runtime Model
 
 - `desktop_app.py` owns the GUI.
-- `desktop_runner.py` is the elevated wrapper that starts `main.py`.
-- `main.py` connects to the device, starts the tunnel, sends route coordinates, and clears location on stop.
+- `desktop_runner.py` starts `main.py` without elevation and holds the runtime lock.
+- `main.py` owns one asyncio loop for device connection, the classic USB or no-root RSD connection, developer image preparation, location simulation, and stop cleanup.
+- `driver/backend.py` selects classic location for iOS < 17 and RSD/DVT for iOS 17+. Only query Developer Mode when the provider reports it exists.
+- `REALRUN_STOP_PATH`, `REALRUN_LOCATION_PATH`, and `REALRUN_STATUS_PATH` are worker state paths set by the desktop runner.
+- Use the pinned pymobiledevice3 version from `requirements.txt`; its connection and DVT APIs are async.
 - `run.py` converts route coordinates to WGS-84 and sends them to iOS.
 - Runtime state lives under `.desktop_state/`:
   - `run.log`
   - `current_location.json`
   - `stop.request`
+  - `status.json`
+  - `runner.lock`
 
 ## Coordinates
 
@@ -29,7 +34,9 @@ This project is the macOS desktop branch of Fake Location. Keep changes focused 
 - The map uses Apple Maps as a base layer and a local marker overlay for live movement.
 - Do not reload the map for every coordinate update. Only recenter the base map when the local marker approaches the visible edge.
 
-## Privileged Helper
+## Legacy Privileged Helper
+
+The desktop app no longer uses this helper. Do not install or update it for the no-root workflow. Previously installed system files are left untouched.
 
 - The optional helper is installed by `install_macos_privilege_helper.sh`.
 - It writes:
@@ -41,12 +48,14 @@ This project is the macOS desktop branch of Fake Location. Keep changes focused 
 
 ## Verification
 
-Run these checks before committing code changes:
+Run these checks before committing code changes. Set `PYTHONPYCACHEPREFIX` and `TMPDIR` to a unique `mktemp -d` directory, then remove it after validation:
 
 ```shell
 source "$HOME/miniconda3/etc/profile.d/conda.sh"
 conda activate RealRun
-python -m py_compile desktop_app.py desktop_runner.py run.py main.py config.py driver/connect.py driver/location.py init/init.py init/tunnel.py init/route.py util/route.py
+python -m py_compile desktop_app.py desktop_runner.py run.py main.py config.py driver/*.py init/*.py util/*.py
+PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -v
+python -m pip check
 zsh -n start_desktop_app.command setup_realrun_macos.sh build_desktop_app_macos.sh install_macos_privilege_helper.sh uninstall_macos_privilege_helper.sh
 git diff --check
 ```
@@ -54,7 +63,7 @@ git diff --check
 For packaged app changes, build with:
 
 ```shell
-python -m PyInstaller --clean --noconfirm FakeLocation-macos.spec
+./build_desktop_app_macos.sh
 ```
 
 Then install with:

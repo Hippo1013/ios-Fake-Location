@@ -2,7 +2,7 @@ import json
 import math
 import os
 import re
-import shlex
+import fcntl
 import shutil
 import subprocess
 import sys
@@ -37,7 +37,6 @@ from util import route as route_utils
 
 
 ENV_NAME = "RealRun"
-PRIVILEGED_HELPER_PATH = Path("/usr/local/libexec/fake-location/privileged_runner")
 MAP_REFRESH_INTERVAL_SECONDS = 8.0
 MAP_RECENTER_EDGE_FRACTION = 0.38
 MAP_ZOOM = 16
@@ -60,7 +59,7 @@ def prepare_macos_runtime_project(bundled_dir: Path) -> Path:
         if source.exists():
             shutil.copytree(source, runtime_dir / dirname, dirs_exist_ok=True)
 
-    for file_name in ("desktop_runner.py", "main.py", "run.py", "config.py"):
+    for file_name in ("desktop_runner.py", "main.py", "run.py", "config.py", "requirements.txt"):
         source = bundled_dir / file_name
         if source.exists():
             shutil.copy2(source, runtime_dir / file_name)
@@ -109,10 +108,6 @@ def find_runner_python() -> Path | None:
         return Path(sys.executable).resolve()
 
     candidates: list[Path] = []
-    conda_prefix = os.environ.get("CONDA_PREFIX")
-    if conda_prefix:
-        candidates.append(Path(conda_prefix) / "bin" / "python")
-
     home = Path.home()
     candidates.extend([
         home / "miniconda3" / "envs" / ENV_NAME / "bin" / "python",
@@ -127,10 +122,6 @@ def find_runner_python() -> Path | None:
         if candidate.exists():
             return candidate.resolve()
 
-    for executable in ("python3", "python"):
-        python_on_path = shutil.which(executable)
-        if python_on_path:
-            return Path(python_on_path).resolve()
     return None
 
 
@@ -140,6 +131,7 @@ STATE_DIR = PROJECT_DIR / ".desktop_state"
 LOG_PATH = STATE_DIR / "run.log"
 STOP_PATH = STATE_DIR / "stop.request"
 LOCATION_PATH = STATE_DIR / "current_location.json"
+STATUS_PATH = STATE_DIR / "status.json"
 RUNNER_PATH = PROJECT_DIR / "desktop_runner.py"
 APP_ICON_PATH = PROJECT_DIR / "assets" / "app_icon.png"
 if not APP_ICON_PATH.exists():
@@ -152,62 +144,26 @@ class RouteOption:
     display_name: str
 
 
-def is_admin() -> bool:
-    return hasattr(os, "geteuid") and os.geteuid() == 0
-
-
-def applescript_string(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
-def privileged_helper_args() -> list[str]:
-    return [
-        str(PRIVILEGED_HELPER_PATH),
-        "--project-dir",
-        str(PROJECT_DIR),
-        "--env-name",
-        ENV_NAME,
-        "--log-path",
-        str(LOG_PATH),
-        "--stop-path",
-        str(STOP_PATH),
-    ]
-
-
-def try_launch_passwordless_helper(cwd: Path) -> bool:
-    if not PRIVILEGED_HELPER_PATH.exists():
-        return False
-
-    helper_args = privileged_helper_args()
+def runner_is_active() -> bool:
     try:
-        check = subprocess.run(
-            ["sudo", "-n", "-l", *helper_args],
-            cwd=str(cwd),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=3,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    if check.returncode != 0:
-        return False
-
-    subprocess.Popen(["sudo", "-n", *helper_args], cwd=str(cwd), start_new_session=True)
-    return True
+        with (STATE_DIR / "runner.lock").open("r") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    except FileNotFoundError:
+        pass
+    return False
 
 
-def launch_elevated_runner(args: list[str], cwd: Path) -> None:
-    if is_admin():
-        subprocess.Popen(args, cwd=str(cwd), start_new_session=True)
-        return
-
-    if try_launch_passwordless_helper(cwd):
-        return
-
-    command = " ".join(shlex.quote(arg) for arg in args)
-    script = f"do shell script {applescript_string(command)} with administrator privileges"
-    subprocess.Popen(["osascript", "-e", script], cwd=str(cwd))
+def check_runner_python(python: Path) -> None:
+    check = subprocess.run(
+        [str(python), "-B", "-c", "from util.environment import check_environment; check_environment()"],
+        cwd=str(PROJECT_DIR), capture_output=True, text=True, timeout=15,
+    )
+    if check.returncode:
+        raise RuntimeError(check.stderr.strip() or "Python 环境检查失败。")
 
 
 def read_config() -> dict:
@@ -366,6 +322,7 @@ class DesktopLauncher(QMainWindow):
         self.config = read_config()
         self.log_offset = 0
         self.running = False
+        self.runner_process = None
         self.last_start_time = 0.0
         self.current_location: dict | None = None
         self.last_location_mtime = 0.0
@@ -835,6 +792,8 @@ class DesktopLauncher(QMainWindow):
         self.update_route_preview()
 
     def start_location(self) -> None:
+        if self.running or runner_is_active():
+            return
         if not self.routes:
             QMessageBox.warning(self, "没有路线", "项目目录中没有找到 *_route.txt 文件。")
             return
@@ -851,7 +810,14 @@ class DesktopLauncher(QMainWindow):
             )
             return
 
+        try:
+            check_runner_python(runner_python)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            QMessageBox.critical(self, "环境检查失败", str(exc))
+            return
+
         self.save_selected_route()
+        STATUS_PATH.unlink(missing_ok=True)
         STOP_PATH.unlink(missing_ok=True)
         LOCATION_PATH.unlink(missing_ok=True)
         self.current_location = None
@@ -875,9 +841,12 @@ class DesktopLauncher(QMainWindow):
         ]
 
         try:
-            launch_elevated_runner(args, PROJECT_DIR)
+            self.runner_process = subprocess.Popen(
+                args, cwd=str(PROJECT_DIR), start_new_session=True,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
         except Exception as exc:
-            QMessageBox.critical(self, "启动失败", f"无法启动管理员运行进程:\n{exc}")
+            QMessageBox.critical(self, "启动失败", f"无法启动定位进程:\n{exc}")
             self.running = False
             self.refresh_run_state()
             return
@@ -885,7 +854,7 @@ class DesktopLauncher(QMainWindow):
         self.running = True
         self.last_start_time = time.time()
         self.refresh_run_state()
-        self.append_log("已请求启动管理员运行进程。\n")
+        self.append_log("正在启动定位进程，无需管理员权限。\n")
 
     def stop_location(self) -> None:
         STOP_PATH.parent.mkdir(exist_ok=True)
@@ -894,42 +863,46 @@ class DesktopLauncher(QMainWindow):
         self.refresh_run_state()
 
     def refresh_run_state(self) -> None:
-        log_exists = LOG_PATH.exists()
-        log_text = ""
-        if log_exists:
-            try:
-                log_text = LOG_PATH.read_text(encoding="utf-8", errors="replace")[-2000:]
-            except OSError:
-                log_text = ""
-
-        exited = "=== Desktop runner exited with code" in log_text
-        started = "=== Desktop runner started" in log_text
-        if self.running and exited:
-            self.running = False
-        if self.running and not started and time.time() - self.last_start_time > 20:
-            self.running = False
-
+        try:
+            state = json.loads(STATUS_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        phase = state.get("phase", "idle")
+        child_alive = self.runner_process is not None and self.runner_process.poll() is None
+        self.running = child_alive or runner_is_active()
         if self.running:
-            state = "运行中。需要停止时请点击停止按钮，不要直接关闭管理员窗口。"
-            self.state_dot.setStyleSheet("color: #22c55e;")
-        elif log_exists and exited:
-            state = "已退出。可以重新选择路线并启动。"
-            self.state_dot.setStyleSheet("color: #64748b;")
-        elif log_exists and not started and self.last_start_time:
-            state = "未检测到管理员进程。可能取消了 macOS 管理员授权，或启动被系统拦截。"
-            self.state_dot.setStyleSheet("color: #ef4444;")
+            message = state.get("message", "正在启动定位进程……")
+            color = "#22c55e" if phase == "running" else "#f59e0b"
+        elif phase == "error":
+            message = state.get("message", "定位失败，请查看日志。")
+            color = "#ef4444"
+        elif phase == "stopped":
+            message = state.get("message", "已停止。")
+            color = "#64748b"
+            if self.current_location is not None:
+                self.current_location = None
+                self.load_selected_route_preview()
+        elif phase != "idle" or self.last_start_time:
+            message = "定位进程已退出，未确认清理完成。请查看日志。"
+            color = "#ef4444"
         else:
-            state = "待启动。请连接并解锁设备，确认已信任此电脑。"
-            self.state_dot.setStyleSheet("color: #64748b;")
-
-        self.state_label.setText(state)
-        if is_admin():
-            badge_text = "管理员模式"
-        else:
-            badge_text = "普通模式 · 启动时请求 macOS 管理员权限"
-        self.admin_badge.setText(badge_text)
+            message = "待启动。请连接并解锁设备；iOS 16 及以上需开启开发者模式。"
+            color = "#64748b"
+        self.state_label.setText(str(message))
+        self.state_dot.setStyleSheet(f"color: {color};")
+        self.admin_badge.setText("USB 定位 · 无需管理员权限")
         self.start_button.setEnabled(bool(self.selected_route()) and not self.running)
-        self.stop_button.setEnabled(self.running or (not STOP_PATH.exists() and log_exists and not exited))
+        self.stop_button.setEnabled(self.running)
+
+    def closeEvent(self, event) -> None:
+        if self.running or runner_is_active():
+            self.stop_location()
+            self.append_log("请等待定位停止后再关闭窗口。\n")
+            event.ignore()
+        else:
+            event.accept()
 
     def selected_route_preview_location(self) -> tuple[float, float] | None:
         route_file = self.selected_route()

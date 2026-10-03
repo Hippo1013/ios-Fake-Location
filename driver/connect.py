@@ -1,115 +1,48 @@
-import os
-import time
-from pathlib import Path
+import asyncio
 
-from pymobiledevice3.exceptions import NoDeviceConnectedError, NotPairedError, PairingDialogResponsePendingError
-from pymobiledevice3.lockdown import LockdownClient, create_using_usbmux
-from pymobiledevice3.services.amfi import AmfiService
+from pymobiledevice3.exceptions import (
+    NoDeviceConnectedError, NotPairedError, PairingDialogResponsePendingError,
+    PasswordRequiredError,
+)
+from pymobiledevice3.lockdown import create_using_usbmux
+from pymobiledevice3.usbmux import list_devices
 
-
-WAIT_RETRY_SECONDS = 2
-WAIT_LOG_SECONDS = 5
-
-
-def noninteractive_mode() -> bool:
-    return os.environ.get("REALRUN_NONINTERACTIVE", "").lower() in ("1", "true", "yes")
+from util.runtime import status
 
 
-def stop_requested() -> bool:
-    stop_path = os.environ.get("REALRUN_STOP_PATH")
-    return bool(stop_path and Path(stop_path).exists())
-
-
-def wait_in_noninteractive_mode(message: str, last_message_time: float) -> float:
-    if stop_requested():
-        raise KeyboardInterrupt
-
-    now = time.monotonic()
-    if now - last_message_time >= WAIT_LOG_SECONDS:
-        print(message, flush=True)
-        last_message_time = now
-    time.sleep(WAIT_RETRY_SECONDS)
-    return last_message_time
-
-
-def get_usbmux_lockdownclient():
-    last_no_device_message = 0.0
-    last_trust_message = 0.0
+async def get_usbmux_lockdownclient():
+    """Wait cancellably for one trusted, unlocked USB device."""
+    previous_message = None
     while True:
+        lockdown = None
+        ready = False
         try:
-            lockdown = create_using_usbmux()
+            devices = await list_devices()
+            devices = [device for device in devices if device.connection_type == "USB"]
+            if len(devices) > 1:
+                raise RuntimeError("检测到多台 USB 设备，请只连接一台 iPhone 或 iPad。")
+            if not devices:
+                raise NoDeviceConnectedError()
+            lockdown = await asyncio.wait_for(
+                create_using_usbmux(serial=devices[0].serial, connection_type="USB", pair_timeout=5),
+                timeout=15,
+            )
+            if not lockdown.all_values.get("PasswordProtected"):
+                ready = True
+                return lockdown
+            message = "设备已连接，请解锁并保持在主屏幕。"
         except NoDeviceConnectedError:
-            if noninteractive_mode():
-                last_no_device_message = wait_in_noninteractive_mode(
-                    "No iPhone or iPad detected. Connect one unlocked trusted device; waiting...",
-                    last_no_device_message,
-                )
-                continue
-            print("Connect the device, then press Enter...")
-            input()
+            message = "等待 USB 设备：请连接并解锁 iPhone 或 iPad。"
         except (NotPairedError, PairingDialogResponsePendingError):
-            if noninteractive_mode():
-                last_trust_message = wait_in_noninteractive_mode(
-                    "Trust prompt pending. Tap Trust on the device and keep it unlocked; waiting...",
-                    last_trust_message,
-                )
-                continue
-            print("Tap Trust on the device, then press Enter...")
-            input()
-        else:
-            break
-
-    last_locked_message = 0.0
-    while True:
-        try:
-            lockdown = create_using_usbmux()
-        except NoDeviceConnectedError:
-            if noninteractive_mode():
-                last_no_device_message = wait_in_noninteractive_mode(
-                    "Device disconnected. Connect one unlocked trusted iPhone or iPad; waiting...",
-                    last_no_device_message,
-                )
-                continue
-            print("Connect the device, then press Enter...")
-            input()
-            continue
-        except (NotPairedError, PairingDialogResponsePendingError):
-            if noninteractive_mode():
-                last_trust_message = wait_in_noninteractive_mode(
-                    "Trust prompt pending. Tap Trust on the device and keep it unlocked; waiting...",
-                    last_trust_message,
-                )
-                continue
-            print("Tap Trust on the device, then press Enter...")
-            input()
-            continue
-
-        if lockdown.all_values.get("PasswordProtected"):
-            if noninteractive_mode():
-                last_locked_message = wait_in_noninteractive_mode(
-                    "Device is locked. Unlock it and keep it on the home screen; waiting...",
-                    last_locked_message,
-                )
-                continue
-            print("Unlock the device, then press Enter...")
-            input()
-        else:
-            break
-
-    return lockdown
-
-
-def get_version(lockdown: LockdownClient):
-    return lockdown.all_values.get("ProductVersion")
-
-
-def get_developer_mode_status(lockdown: LockdownClient):
-    return lockdown.developer_mode_status
-
-
-def reveal_developer_mode(lockdown: LockdownClient):
-    AmfiService(lockdown).create_amfi_show_override_path_file()
-
-
-def enable_developer_mode(lockdown: LockdownClient):
-    AmfiService(lockdown).enable_developer_mode()
+            message = "等待信任确认：请在手机上点击“信任此电脑”。"
+        except PasswordRequiredError:
+            message = "设备已锁定，请解锁后重试。"
+        except TimeoutError:
+            message = "设备连接超时，请检查 USB 连接、解锁和信任状态。"
+        finally:
+            if lockdown is not None and not ready:
+                await lockdown.close()
+        if message != previous_message:
+            status("waiting", message)
+            previous_message = message
+        await asyncio.sleep(2)
