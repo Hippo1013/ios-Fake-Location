@@ -1,0 +1,82 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="leaflet.css">
+<style>html,body,#map{height:100%;margin:0;background:#edf2f4;font:13px sans-serif}
+#notice{position:absolute;top:10px;left:50px;z-index:1000;background:white;padding:8px;border-radius:7px;max-width:75%}
+#follow{position:absolute;bottom:30px;right:12px;z-index:1000;background:white;border:1px solid #ccd6df;border-radius:6px;padding:9px;cursor:pointer}
+.dot{background:#168cff;border:3px solid white;border-radius:50%;width:14px;height:14px;box-shadow:0 0 0 7px #168cff30}
+</style></head><body><div id="map"></div><div id="notice">正在加载地图…</div><button id="follow">跟随位置：开</button>
+<script src="leaflet.js"></script><script>
+'use strict';
+let map, marker, latest, target, frame=0, follow=true, ready=false, provider='osm', trail, history=[];
+const notice=document.getElementById('notice');
+function message(text){notice.textContent=text;notice.style.display=text?'block':'none';}
+function rendered(p){return provider==='amap' ? [p.gcjLng,p.gcjLat] : provider==='baidu' ? [p.bdLng,p.bdLat] : [p.lat,p.lng];}
+function getPoint(){if(!marker)return null;const p=provider!=='osm'?marker.getPosition():marker.getLatLng();return provider!=='osm'?[p.lng,p.lat]:[p.lat,p.lng];}
+function place(p){if(provider==='baidu')marker.setPosition(new BMap.Point(p[0],p[1]));else if(provider==='amap')marker.setPosition(p);else marker.setLatLng(p);}
+function center(p){if(provider==='baidu')map.panTo(new BMap.Point(p[0],p[1]),{noAnimation:true});else if(provider==='amap')map.setCenter(p);else map.panTo(p,{animate:false});}
+function move(p,snap){
+ cancelAnimationFrame(frame);const start=getPoint();
+ if(snap||!start){place(p);return;}
+ const begin=performance.now();
+ function tick(now){const t=Math.min(1,(now-begin)/160);place([start[0]+(p[0]-start[0])*t,start[1]+(p[1]-start[1])*t]);if(t<1)frame=requestAnimationFrame(tick);}
+ frame=requestAnimationFrame(tick);
+}
+window.updatePosition=function(p){
+ latest=p;if(!ready)return;
+ const pos=rendered(p), first=!marker, preview=!!p.preview;
+ if(first){
+  if(provider==='amap'){marker=new AMap.Marker({position:pos,content:'<div class="dot"></div>',offset:new AMap.Pixel(-10,-10)});map.add(marker);}
+  else if(provider==='baidu'){marker=new BMap.Marker(new BMap.Point(pos[0],pos[1]));map.addOverlay(marker);}
+  else marker=L.marker(pos,{icon:L.divIcon({className:'',html:'<div class="dot"></div>',iconSize:[20,20],iconAnchor:[10,10]})}).addTo(map);
+ }
+ move(pos,first||preview);
+ if(preview){history=[];}else{history.push(pos);if(history.length>1500)history.shift();}
+ if(provider==='baidu'){
+  const points=history.map(p=>new BMap.Point(p[0],p[1]));
+  if(!trail){trail=new BMap.Polyline(points,{strokeColor:'#168cff',strokeWeight:3});map.addOverlay(trail);}else trail.setPath(points);
+ }else if(provider==='amap'){
+  if(!trail){trail=new AMap.Polyline({path:history,strokeColor:'#168cff',strokeWeight:3});map.add(trail);}else trail.setPath(history);
+ }else{
+  if(!trail)trail=L.polyline(history,{color:'#168cff',weight:3}).addTo(map);else trail.setLatLngs(history);
+ }
+ // Keep the camera stationary until the point leaves the inner viewport.
+ if(first||preview){center(pos);}else if(follow){
+  const px=provider==='amap'?map.lngLatToContainer(pos):provider==='baidu'?map.pointToPixel(new BMap.Point(pos[0],pos[1])):map.latLngToContainerPoint(pos);
+  const w=document.getElementById('map').clientWidth,h=document.getElementById('map').clientHeight;
+  const x=provider==='amap'?px.getX():px.x,y=provider==='amap'?px.getY():px.y;
+  if(x<w*.2||x>w*.8||y<h*.2||y>h*.8)center(pos);
+ }
+ target=pos;
+};
+function setFollow(value){follow=value;document.getElementById('follow').textContent='跟随位置：'+(follow?'开':'关');}
+document.getElementById('follow').onclick=()=>{setFollow(!follow);if(follow&&target)center(target);};
+function loaded(){
+ ready=true;message('');if(latest)window.updatePosition(latest);
+ if(provider==='osm'){
+  new ResizeObserver(()=>map.invalidateSize({pan:false})).observe(document.getElementById('map'));
+ }
+}
+window.initializeMap=function(config){
+ provider=config.provider;
+ if(provider==='amap'){
+  window._AMapSecurityConfig={securityJsCode:config.security};
+  window.amapReady=()=>{map=new AMap.Map('map',{zoom:17,viewMode:'2D',animateEnable:false});map.on('dragstart',()=>setFollow(false));loaded();};
+  const script=document.createElement('script');script.src='https://webapi.amap.com/maps?v=2.0&key='+encodeURIComponent(config.key)+'&callback=amapReady';
+  script.onerror=()=>message('高德加载失败，请检查网络或地图设置中的 Key。');document.head.appendChild(script);
+  setTimeout(()=>{if(!ready)message('高德尚未就绪，请检查 Key、安全密钥和域名白名单。');},15000);
+ }else if(provider==='baidu'){
+  window.baiduReady=()=>{map=new BMap.Map('map');map.centerAndZoom(new BMap.Point(120.07,30.3),17);map.enableScrollWheelZoom(true);map.addEventListener('dragstart',()=>setFollow(false));loaded();};
+  const script=document.createElement('script');script.src='https://api.map.baidu.com/api?v=4.0&ak='+encodeURIComponent(config.key)+'&callback=baiduReady';
+  script.onerror=()=>message('百度加载失败，请检查网络或地图设置中的 AK。');document.head.appendChild(script);
+  setTimeout(()=>{if(!ready)message('百度尚未就绪，请检查浏览器端 AK 和 Referer 白名单。');},15000);
+ }else{
+  map=L.map('map',{zoomControl:true}).setView([30.3,120.07],17);
+  const tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,keepBuffer:1,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map);
+  let tileLoaded=false;
+  setTimeout(()=>{if(!tileLoaded)message('底图加载较慢，请检查网络或在地图设置中切换服务。');},10000);
+  tiles.on('tileerror',()=>message('底图加载失败；坐标仍会更新，请检查网络。'));tiles.on('tileload',()=>{tileLoaded=true;message('');});
+  map.on('dragstart',()=>setFollow(false));loaded();
+ }
+};
+</script></body></html>

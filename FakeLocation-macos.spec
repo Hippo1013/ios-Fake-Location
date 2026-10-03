@@ -24,6 +24,7 @@ a = Analysis(
         ("util/*.py", "util"),
         ("assets/app_icon.icns", "assets"),
         ("assets/app_icon.png", "assets"),
+        ("assets/map", "assets/map"),
         ("*_route.txt", "."),
         ("config.yaml", "."),
         ("requirements.txt", "."),

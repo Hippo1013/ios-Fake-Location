@@ -14,8 +14,8 @@ This branch focuses on a native macOS workflow. Earlier desktop prototype files 
 - Automatic classic USB support for iOS 16 and earlier, and RSD/DVT support for iOS 17+.
 - Automatic developer image preparation, including Cryptex1 for iOS 27 / iPhone 18.
 - Explicit startup, image preparation, simulation, cleanup, and failure states.
-- Live `实时位置` panel backed by Apple Maps.
-- Local marker overlay for live movement, so most coordinate updates do not reload the map.
+- Live map with OpenStreetMap, AMap (高德), and Baidu (百度) providers.
+- Native map markers, 5 Hz coordinate updates, short movement transitions, and a bounded recent trail. Panning and zooming keep the marker attached to its geographic position.
 - Runtime logs and live coordinate state under `.desktop_state/`.
 
 ## Requirements
@@ -86,7 +86,13 @@ The live coordinate shown in `实时位置` is the WGS-84 coordinate that the ru
 .desktop_state/current_location.json
 ```
 
-The map is intentionally not reloaded for every coordinate update. The Apple Maps page is used as the base map, while the current virtual coordinate is shown with a local marker overlay. The base map only recenters when the marker approaches the visible edge.
+The map loads once. Position updates move the map SDK marker, without reloading the page. The UI polls every 200 ms; a 160 ms transition smooths movement between successfully sent points without predicting future positions. Dragging disables automatic following; use the follow button to resume. Recent trail history is capped at 1,500 points. Preview, last-sent coordinates, and delayed updates are explicitly labelled.
+
+Use **地图设置** to select OpenStreetMap (no key), AMap JSAPI 2.0 (browser Key and securityJsCode), or Baidu JSAPI 4.0 (browser AK). Allow `127.0.0.1` in the provider's domain/Referer whitelist. Bundled assets are served only on a random loopback port. Keys are saved locally in `~/Library/Application Support/FakeLocation/map_settings.json`, outside the repository and app bundle. Map providers receive ordinary map requests; no phone-screen capture is performed.
+
+The WGS-84 coordinate sent to iOS remains unchanged. Display coordinates are converted locally to GCJ-02 for AMap and BD-09 for Baidu. These conventional local transforms are approximate; they do not guarantee pixel-identical agreement with the phone app's own processing. OpenStreetMap uses WGS-84 directly. SDK markers follow the actual map projection at every zoom level. Provider loading requires network access and valid keys; without keys only the OpenStreetMap path can be exercised end to end.
+
+OpenStreetMap tile requests retain attribution and browser caching and identify the app. There is no bulk/offline tile download. Leaflet 1.9.4 and its BSD license are bundled in `assets/map/`.
 
 When running the packaged `.app`, runtime files are copied to a writable macOS app support directory:
 

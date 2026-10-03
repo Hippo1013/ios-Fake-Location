@@ -31,8 +31,9 @@ This project is the macOS desktop branch of Fake Location. Keep changes focused 
 - Route files are BD-09 source coordinates.
 - iOS receives WGS-84 coordinates.
 - The live map panel shows the WGS-84 coordinate that was just sent to iOS.
-- The map uses Apple Maps as a base layer and a local marker overlay for live movement.
-- Do not reload the map for every coordinate update. Only recenter the base map when the local marker approaches the visible edge.
+- The live map uses SDK markers: OpenStreetMap/Leaflet by default, optionally AMap (GCJ-02) or Baidu (BD-09). Local display conversions never alter the WGS-84 device send.
+- Map assets live in `assets/map/` and are served on loopback by `util/map_server.py`. Provider keys stay outside the repo in Application Support/FakeLocation/map_settings.json.
+- Do not reload the map for position updates or repeated idle previews. Poll at 200 ms, mark stale data, and preserve marker alignment when panning/zooming.
 
 ## Legacy Privileged Helper
 
@@ -55,6 +56,7 @@ source "$HOME/miniconda3/etc/profile.d/conda.sh"
 conda activate RealRun
 python -m py_compile desktop_app.py desktop_runner.py run.py main.py config.py driver/*.py init/*.py util/*.py
 PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -v
+node tests/test_live_map.js
 python -m pip check
 zsh -n start_desktop_app.command setup_realrun_macos.sh build_desktop_app_macos.sh install_macos_privilege_helper.sh uninstall_macos_privilege_helper.sh
 git diff --check

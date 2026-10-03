@@ -9,15 +9,21 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlencode
 
 import yaml
 from PySide6.QtCore import QTimer, Qt, QUrl
 from PySide6.QtGui import QColor, QFont, QIcon, QTextCursor
 from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
+from util.map_server import MapAssetServer
+from util.map_coordinates import wgs84_to_gcj02, gcj02_to_bd09
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QLineEdit,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -37,9 +43,6 @@ from util import route as route_utils
 
 
 ENV_NAME = "RealRun"
-MAP_REFRESH_INTERVAL_SECONDS = 8.0
-MAP_RECENTER_EDGE_FRACTION = 0.38
-MAP_ZOOM = 16
 
 
 def has_project_files(path: Path) -> bool:
@@ -208,111 +211,95 @@ def scan_routes() -> list[RouteOption]:
     return routes
 
 
-class AppleMapPanel(QWidget):
+class LiveMapPanel(QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName("mapPanel")
-        self.center_lat: float | None = None
-        self.center_lng: float | None = None
-        self.last_recenter_time = 0.0
-
+        self.pending = None
+        self.ready = False
+        self.settings_path = Path.home() / "Library/Application Support/FakeLocation/map_settings.json"
+        try:
+            self.config = json.loads(self.settings_path.read_text())
+            if not isinstance(self.config, dict):
+                raise ValueError("Invalid map settings")
+        except (OSError, ValueError):
+            self.config = {"provider": "osm"}
         self.web_view = QWebEngineView(self)
         self.web_view.setObjectName("mapView")
+        self.asset_server = MapAssetServer(PROJECT_DIR / "assets/map")
+        QApplication.instance().aboutToQuit.connect(self.asset_server.close)
+        self.map_profile = QWebEngineProfile("FakeLocationMaps", self)
+        self.web_view.setPage(QWebEnginePage(self.map_profile, self.web_view))
+        profile = self.map_profile
+        profile.setHttpUserAgent(profile.httpUserAgent() + " FakeLocation/2.0 (+https://github.com/Hippo1013/ios-Fake-Location)")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.web_view)
+        self.web_view.loadFinished.connect(self.loaded)
+        self.reload_map()
 
-        self.marker = QLabel(self)
-        self.marker.setObjectName("mapMarker")
-        self.marker.setFixedSize(24, 24)
-        self.marker.hide()
+    def reload_map(self):
+        self.ready = False
+        self.web_view.setUrl(QUrl(self.asset_server.url))
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self.web_view.setGeometry(self.rect())
-        if self.center_lat is not None and self.center_lng is not None:
-            self.update_marker_geometry()
+    def loaded(self, ok):
+        self.ready = ok
+        if ok:
+            self.web_view.page().runJavaScript("window.initializeMap(" + json.dumps(self.config) + ");")
+            if self.pending:
+                self.send(self.pending)
 
-    def apple_maps_url(self, lat: float, lng: float) -> str:
-        query = urlencode({
-            "center": f"{lat:.7f},{lng:.7f}",
-            "z": str(MAP_ZOOM),
-            "map": "explore",
-        })
-        return f"https://maps.apple.com/frame?{query}"
+    def send(self, payload):
+        self.pending = payload
+        if self.ready:
+            self.web_view.page().runJavaScript("window.updatePosition(" + json.dumps(payload) + ");")
 
-    def set_center(self, lat: float, lng: float, *, force: bool = False) -> None:
-        if (
-            not force
-            and self.center_lat is not None
-            and self.center_lng is not None
-            and abs(lat - self.center_lat) < 0.0000001
-            and abs(lng - self.center_lng) < 0.0000001
-        ):
+    def set_center(self, lat, lng, *, force=False):
+        self.set_position(lat, lng, preview=True)
+
+    def set_position(self, lat, lng, preview=False):
+        gcj_lat, gcj_lng = wgs84_to_gcj02(lat, lng)
+        bd_lat, bd_lng = gcj02_to_bd09(gcj_lat, gcj_lng)
+        self.send(dict(lat=lat, lng=lng, gcjLat=gcj_lat, gcjLng=gcj_lng,
+                       bdLat=bd_lat, bdLng=bd_lng, preview=preview))
+
+    def configure(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("地图设置")
+        form = QFormLayout(dialog)
+        provider = QComboBox()
+        for label, value in (("OpenStreetMap（无需 Key）", "osm"), ("高德地图", "amap"), ("百度地图", "baidu")):
+            provider.addItem(label, value)
+        provider.setCurrentIndex(max(0, provider.findData(self.config.get("provider", "osm"))))
+        key = QLineEdit(self.config.get("key", ""))
+        security = QLineEdit(self.config.get("security", ""))
+        key.setEchoMode(QLineEdit.EchoMode.Password)
+        security.setEchoMode(QLineEdit.EchoMode.Password)
+        form.addRow("地图", provider)
+        form.addRow("浏览器端 Key / AK", key)
+        form.addRow("高德安全密钥", security)
+        note = QLabel("仅保存在本机；不会提交到仓库。选择浏览器端地图 API，域名 / Referer 白名单允许 127.0.0.1。")
+        note.setWordWrap(True)
+        form.addRow(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-
-        self.center_lat = lat
-        self.center_lng = lng
-        self.last_recenter_time = time.time()
-        self.web_view.setUrl(QUrl(self.apple_maps_url(lat, lng)))
-        self.update_marker_geometry(lat, lng)
-
-    def set_position(self, lat: float, lng: float) -> None:
-        if self.center_lat is None or self.center_lng is None:
-            self.set_center(lat, lng, force=True)
+        config = dict(provider=provider.currentData(), key=key.text().strip(), security=security.text().strip())
+        if config["provider"] != "osm" and not config["key"]:
+            QMessageBox.warning(self, "缺少 Key", "请填写浏览器端 Key / AK。")
             return
-
-        if self.should_recenter(lat, lng):
-            self.set_center(lat, lng)
+        if config["provider"] == "amap" and not config["security"]:
+            QMessageBox.warning(self, "缺少安全密钥", "请填写高德 securityJsCode。")
             return
-
-        self.update_marker_geometry(lat, lng)
-
-    def should_recenter(self, lat: float, lng: float) -> bool:
-        width = max(1, self.width())
-        height = max(1, self.height())
-        dx, dy = self.projected_offset(lat, lng)
-        near_edge = (
-            abs(dx) > width * MAP_RECENTER_EDGE_FRACTION
-            or abs(dy) > height * MAP_RECENTER_EDGE_FRACTION
-        )
-        return near_edge and time.time() - self.last_recenter_time >= MAP_REFRESH_INTERVAL_SECONDS
-
-    def update_marker_geometry(self, lat: float | None = None, lng: float | None = None) -> None:
-        if self.center_lat is None or self.center_lng is None:
-            return
-
-        if lat is None:
-            lat = self.center_lat
-        if lng is None:
-            lng = self.center_lng
-
-        width = max(1, self.width())
-        height = max(1, self.height())
-        dx, dy = self.projected_offset(lat, lng)
-        marker_width = self.marker.width()
-        marker_height = self.marker.height()
-        x = width / 2 + dx - marker_width / 2
-        y = height / 2 + dy - marker_height / 2
-        x = max(8, min(width - marker_width - 8, round(x)))
-        y = max(8, min(height - marker_height - 8, round(y)))
-        self.marker.move(int(x), int(y))
-        self.marker.show()
-        self.marker.raise_()
-
-    def projected_offset(self, lat: float, lng: float) -> tuple[float, float]:
-        assert self.center_lat is not None
-        assert self.center_lng is not None
-        x, y = self.project(lat, lng)
-        center_x, center_y = self.project(self.center_lat, self.center_lng)
-        return x - center_x, y - center_y
-
-    @staticmethod
-    def project(lat: float, lng: float) -> tuple[float, float]:
-        lat = max(-85.05112878, min(85.05112878, lat))
-        scale = 256 * (2 ** MAP_ZOOM)
-        siny = math.sin(math.radians(lat))
-        siny = max(-0.9999, min(0.9999, siny))
-        x = (lng + 180.0) / 360.0 * scale
-        y = (0.5 - math.log((1 + siny) / (1 - siny)) / (4 * math.pi)) * scale
-        return x, y
+        self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.settings_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as output:
+            json.dump(config, output)
+        self.config = config
+        self.reload_map()
 
 
 class DesktopLauncher(QMainWindow):
@@ -349,7 +336,7 @@ class DesktopLauncher(QMainWindow):
         self.status_timer.start()
 
         self.location_timer = QTimer(self)
-        self.location_timer.setInterval(1000)
+        self.location_timer.setInterval(200)
         self.location_timer.timeout.connect(self.refresh_live_location)
         self.location_timer.start()
 
@@ -497,7 +484,14 @@ class DesktopLauncher(QMainWindow):
         location_header.addStretch()
         location_layout.addLayout(location_header)
 
-        self.map_panel = AppleMapPanel()
+        self.location_status = QLabel("路线预览 · 非设备实时位置")
+        self.location_status.setWordWrap(True)
+        location_layout.addWidget(self.location_status)
+
+        self.map_panel = LiveMapPanel()
+        map_settings = QPushButton("地图设置")
+        map_settings.clicked.connect(self.map_panel.configure)
+        location_header.addWidget(map_settings)
         self.map_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         location_layout.addWidget(self.map_panel, stretch=1)
         bottom_splitter.addWidget(location_panel)
@@ -927,24 +921,38 @@ class DesktopLauncher(QMainWindow):
         if location is None:
             return
         lat, lng = location
-        self.map_panel.set_center(lat, lng, force=True)
+        preview = (self.selected_route(), lat, lng)
+        if getattr(self, "_last_preview", None) != preview or self.current_location is not None:
+            self.map_panel.set_center(lat, lng, force=True)
+            self._last_preview = preview
+        self.location_status.setText("路线预览 · 非设备实时位置")
 
     def refresh_live_location(self) -> None:
         if not LOCATION_PATH.exists():
             if self.current_location is None:
                 self.load_selected_route_preview()
+            else:
+                self.location_status.setText("位置更新已停止 · 最后发送位置，非手机回读")
             return
 
         try:
             stat = LOCATION_PATH.stat()
-            if stat.st_mtime == self.last_location_mtime:
-                return
             location = json.loads(LOCATION_PATH.read_text(encoding="utf-8"))
             lat = float(location["lat"])
             lng = float(location["lng"])
+            age = max(0.0, time.time() - float(location["timestamp"]))
+            if not (math.isfinite(lat) and math.isfinite(lng) and -90 <= lat <= 90 and -180 <= lng <= 180):
+                return
         except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
             return
 
+        freshness = "更新延迟" if age > 2 else "已发送到 iOS"
+        self.location_status.setText(
+            f"{freshness} · {age:.1f} 秒前 · 非手机回读\n{lat:.6f}, {lng:.6f} (WGS-84)"
+        )
+        if stat.st_mtime == self.last_location_mtime:
+            return
+        self._last_preview = None
         self.last_location_mtime = stat.st_mtime
         self.current_location = location
         self.map_panel.set_position(lat, lng)
