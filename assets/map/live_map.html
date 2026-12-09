@@ -1,10 +1,18 @@
 <!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="leaflet.css">
-<style>html,body,#map{height:100%;margin:0;background:#edf2f4;font:13px sans-serif}
-#notice{position:absolute;top:10px;left:50px;z-index:1000;background:white;padding:8px;border-radius:7px;max-width:75%}
-#follow{position:absolute;bottom:30px;right:12px;z-index:1000;background:white;border:1px solid #ccd6df;border-radius:6px;padding:9px;cursor:pointer}
-.dot{background:#168cff;border:3px solid white;border-radius:50%;width:14px;height:14px;box-shadow:0 0 0 7px #168cff30}
+<style>html,body{height:100%;margin:0;background:#fff;font:13px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#1f1e1b}
+#map{position:absolute;inset:0;border:1px solid #e8e5db;border-radius:12px;overflow:hidden;background:#f3f1ea;box-sizing:border-box}
+#notice{position:absolute;top:12px;left:56px;z-index:1000;background:#fffdf9;color:#5e5c55;border:1px solid #e8e5db;padding:7px 11px;border-radius:9px;max-width:72%;box-shadow:0 4px 14px rgba(84,60,30,.08)}
+#follow{position:absolute;bottom:28px;right:12px;z-index:1000;background:#fffdf9;color:#1f1e1b;border:1px solid #d9d5c9;border-radius:9px;padding:7px 12px;font:12px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;cursor:pointer;box-shadow:0 4px 14px rgba(84,60,30,.08)}
+#follow:hover{background:#f7f5ef}
+.dot{background:#d97757;border:3px solid #fff;border-radius:50%;width:14px;height:14px;box-shadow:0 0 0 7px rgba(217,119,87,.22),0 2px 6px rgba(60,30,10,.3)}
+.leaflet-container{background:#f3f1ea;font:12px -apple-system,BlinkMacSystemFont,sans-serif}
+.leaflet-bar{border:1px solid #d9d5c9!important;border-radius:9px!important;box-shadow:0 4px 14px rgba(84,60,30,.08)!important;overflow:hidden}
+.leaflet-bar a{color:#5e5c55!important;background:#fffdf9!important;border-bottom-color:#e8e5db!important}
+.leaflet-bar a:hover{background:#f7f5ef!important;color:#1f1e1b!important}
+.leaflet-control-attribution{background:rgba(255,253,249,.82)!important;color:#99968c;border-top-left-radius:6px}
+.leaflet-control-attribution a{color:#c6613f}
 </style></head><body><div id="map"></div><div id="notice">正在加载地图…</div><button id="follow">跟随位置：开</button>
 <script src="leaflet.js"></script><script>
 'use strict';
@@ -34,11 +42,11 @@ window.updatePosition=function(p){
  if(preview){history=[];}else{history.push(pos);if(history.length>1500)history.shift();}
  if(provider==='baidu'){
   const points=history.map(p=>new BMap.Point(p[0],p[1]));
-  if(!trail){trail=new BMap.Polyline(points,{strokeColor:'#168cff',strokeWeight:3});map.addOverlay(trail);}else trail.setPath(points);
+  if(!trail){trail=new BMap.Polyline(points,{strokeColor:'#d97757',strokeWeight:3});map.addOverlay(trail);}else trail.setPath(points);
  }else if(provider==='amap'){
-  if(!trail){trail=new AMap.Polyline({path:history,strokeColor:'#168cff',strokeWeight:3});map.add(trail);}else trail.setPath(history);
+  if(!trail){trail=new AMap.Polyline({path:history,strokeColor:'#d97757',strokeWeight:3});map.add(trail);}else trail.setPath(history);
  }else{
-  if(!trail)trail=L.polyline(history,{color:'#168cff',weight:3}).addTo(map);else trail.setLatLngs(history);
+  if(!trail)trail=L.polyline(history,{color:'#d97757',weight:3}).addTo(map);else trail.setLatLngs(history);
  }
  // Keep the camera stationary until the point leaves the inner viewport.
  if(first||preview){center(pos);}else if(follow){

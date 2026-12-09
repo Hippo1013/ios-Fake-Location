@@ -35,6 +35,13 @@ This project is the macOS desktop branch of Fake Location. Keep changes focused 
 - Map assets live in `assets/map/` and are served on loopback by `util/map_server.py`. Provider keys stay outside the repo in Application Support/FakeLocation/map_settings.json.
 - Do not reload the map for position updates or repeated idle previews. Poll at 200 ms, mark stale data, and preserve marker alignment when panning/zooming.
 
+## Interface
+
+- The GUI follows a warm, Claude-inspired style. `THEME` in `desktop_app.py` is the single palette; keep `assets/map/live_map.html` colors in step with it.
+- Serif headings use `serif_font()` (Georgia, then Songti SC). Do not set fonts for those labels in the stylesheet.
+- On macOS the window uses `ExpandedClientAreaHint`; the top strip calls `startSystemMove()` so the window stays draggable.
+- `assets/app_icon.png` and `assets/app_icon.icns` are the app icon. The icns sizes of 64 px and below use a simplified drawing.
+
 ## Legacy Privileged Helper
 
 The desktop app no longer uses this helper. Do not install or update it for the no-root workflow. Previously installed system files are left untouched.

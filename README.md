@@ -1,13 +1,45 @@
-# Fake Location for macOS
+<p align="center">
+  <img src="assets/app_icon.png" width="132" alt="Fake Location app icon">
+</p>
+
+<h1 align="center">Fake Location</h1>
+
+<p align="center">
+  选一条路线，让 iPhone 沿着它走。<br>
+  A calm macOS desktop app for route-based iOS location simulation.
+</p>
+
+<p align="center">
+  <img alt="macOS desktop" src="https://img.shields.io/badge/macOS-desktop-1f1e1b?style=flat-square&logo=apple&logoColor=white">
+  <img alt="Python 3.11" src="https://img.shields.io/badge/Python-3.11-d97757?style=flat-square">
+  <img alt="PySide6" src="https://img.shields.io/badge/PySide6-Qt%206-5e5c55?style=flat-square">
+  <img alt="iOS USB and RSD" src="https://img.shields.io/badge/iOS-USB%20%2F%20RSD-c6613f?style=flat-square">
+  <img alt="MPL-2.0 license" src="https://img.shields.io/badge/license-MPL--2.0-99968c?style=flat-square">
+</p>
+
+<p align="center">
+  <img src="docs/screenshot.png" width="900" alt="Fake Location window with the route sidebar, current route card, live map and activity log">
+</p>
 
 Fake Location is a desktop launcher and Python runner for iOS/iPadOS location simulation. The app connects to a trusted device with `pymobiledevice3 11.20.2`, automatically selects classic USB or a no-root RSD tunnel, prepares its Developer Disk Image, and sends simulated coordinates through the appropriate async location service. Stopping clears simulated location before closing the connection.
 
 This branch focuses on a native macOS workflow. Earlier desktop prototype files that are not used on macOS have been removed.
 
+## Interface
+
+The desktop app borrows the calm look of Claude's web app: a warm ivory canvas, a terracotta accent, and serif headings set in Georgia and Songti.
+
+- **Sidebar**: every `*_route.txt` route in one list, with the connection mode in the footer.
+- **Current route card**: route name, file, speed or lap pace, config file, and coordinate systems, with **停止** and **启动虚拟定位** beside the live status.
+- **Panels**: the live map and the activity log sit side by side and can be resized.
+- **Window**: the background runs under the transparent macOS title bar. The top strip still drags the window, and a double-click maximizes or restores it.
+- **Icon**: a terracotta squircle with topographic contours, a dotted route, and a cream pin with pulse rings. Sizes of 64 px and below use a simplified drawing.
+
 ## Features
 
 - Native macOS desktop launcher built with PySide6.
 - `RealRun` conda environment setup script.
+- Warm, Claude-inspired interface with a route sidebar, status chip, and side-by-side map and log panels.
 - Route selection and `config.yaml` update from the GUI.
 - Waits for an unlocked trusted iPhone or iPad instead of exiting when no device is connected.
 - USB startup without administrator permission.
@@ -66,10 +98,10 @@ python desktop_app.py
 
 ## Use
 
-1. Select a route from the destination list.
+1. Select a route in the sidebar.
 2. Click `启动虚拟定位`.
 3. Wait for connection and developer image preparation. No administrator prompt is needed.
-4. Watch the live virtual coordinate on the Apple Maps panel and review logs in the app.
+4. Watch the live virtual coordinate in the **实时位置** map panel and review the **运行日志** panel.
 5. Click `停止` to request cleanup and stop the simulation.
 
 If no iPhone or iPad is connected when the runner starts, the app keeps running and writes a waiting message to the log. Connect one unlocked trusted device and the workflow continues automatically.
