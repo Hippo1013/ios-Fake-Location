@@ -761,12 +761,14 @@ class DesktopLauncher(QMainWindow):
     def update_route_preview(self) -> None:
         route_file = self.selected_route()
         route_path = PROJECT_DIR / route_file if route_file else None
-        speed = self.config.get("v", "?")
+        speed = f"{self.config.get('v', '?')} m/s"
+        if route_utils.is_track_route(route_file):
+            speed = route_utils.track_pace_label()
         self.route_preview.setText(f"文件: {route_file or '未选择'}")
 
         # Update structured summary values
         self.summary_loc_val.setText(route_file or "未选择")
-        self.summary_speed_val.setText(f"{speed} m/s")
+        self.summary_speed_val.setText(speed)
         self.summary_path_val.setText(str(CONFIG_PATH.name))
 
         self.start_button.setEnabled(bool(route_path and route_path.exists()) and not self.running)

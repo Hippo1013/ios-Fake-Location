@@ -10,11 +10,15 @@ import os
 import json
 import time
 import random
+from bisect import bisect_right
+from itertools import accumulate, pairwise
 from pathlib import Path
 
+from geographiclib.geodesic import Geodesic
 from geopy.distance import geodesic
 
 from driver import location
+from util.route import TRACK_PACE_SECONDS
 
 
 def write_current_location(position: dict) -> None:
@@ -171,6 +175,160 @@ async def run1(dvt, loc: list, v, dt=0.2):
         write_current_location(current_position)
         await asyncio.sleep(max(0, dt - (time.monotonic() - clock)))
         clock = time.monotonic()
+
+
+def truncated_gaussian(rng: random.Random, stddev: float, limit: float) -> float:
+    while True:
+        sample = rng.gauss(0, stddev)
+        if abs(sample) <= limit:
+            return sample
+
+
+class KilometerPace:
+    SAMPLE_DISTANCE = 100
+    SPEED_STDDEV = 0.035
+    MAX_SPEED_OFFSET = 0.08
+
+    def __init__(self, duration: int, rng: random.Random):
+        self.duration = duration
+        self.seconds_per_meter = duration / 1000
+        interval_count = 1000 // self.SAMPLE_DISTANCE
+        speed_offsets = [
+            truncated_gaussian(rng, self.SPEED_STDDEV, self.MAX_SPEED_OFFSET)
+            for _ in range(interval_count - 1)
+        ]
+
+        # Integrate seconds per metre over distance to fix the total split time.
+        pace_factors = [1 / (1 + offset) for offset in speed_offsets]
+        mean = math.fsum(pace_factors) / len(pace_factors)
+        centered = [factor - mean for factor in pace_factors]
+        fast_limit = 1 / (1 + self.MAX_SPEED_OFFSET) - 1
+        slow_limit = 1 / (1 - self.MAX_SPEED_OFFSET) - 1
+        scale = 1 / max(1, min(centered) / fast_limit, max(centered) / slow_limit)
+        self.pace_factors = [1.0, *(1 + offset * scale for offset in centered), 1.0]
+
+        target_interval_time = self.seconds_per_meter * self.SAMPLE_DISTANCE
+        interval_times = (target_interval_time * (a + b) / 2 for a, b in pairwise(self.pace_factors))
+        self.anchor_times = list(accumulate(interval_times, initial=0.0))
+        self.anchor_times[-1] = duration
+
+    def distance_at(self, elapsed: float) -> float:
+        if elapsed >= self.duration:
+            return 1000.0
+        index = bisect_right(self.anchor_times, elapsed) - 1
+        local_time = (elapsed - self.anchor_times[index]) / self.seconds_per_meter
+        start, end = self.pace_factors[index], self.pace_factors[index + 1]
+        slope = (end - start) / self.SAMPLE_DISTANCE
+        # Invert the integral of the linearly interpolated pace on this interval.
+        distance = 2 * local_time / (start + math.sqrt(start * start + 2 * slope * local_time))
+        return index * self.SAMPLE_DISTANCE + distance
+
+
+class TrackLap:
+    def __init__(self, points: list[dict]):
+        self.points = points
+        self.distances = [0.0]
+        for start, end in pairwise(points):
+            self.distances.append(self.distances[-1] + geodistance(start, end))
+        self.length = self.distances[-1]
+        if not math.isfinite(self.length) or self.length <= 0:
+            raise ValueError("操场路线没有有效的环线距离。")
+
+    def position_at(self, distance: float) -> dict:
+        if distance >= self.length:
+            return self.points[-1]
+        index = bisect_right(self.distances, distance)
+        start, end = self.points[index - 1], self.points[index]
+        start_distance, end_distance = self.distances[index - 1], self.distances[index]
+        fraction = (distance - start_distance) / (end_distance - start_distance)
+        return {axis: start[axis] + fraction * (end[axis] - start[axis]) for axis in ("lat", "lng")}
+
+
+class TrackRoute:
+    OFFSET_INTERVAL = 10
+    OFFSET_STDDEV = 0.65  # Metres before truncation.
+    MAX_OFFSET = 1.5
+    INTERPOLATION_INTERVAL = 2
+
+    def __init__(self, points: list[dict]):
+        self.base = TrackLap(points + points[:1])
+        self.center = tuple(
+            (min(p[axis] for p in points) + max(p[axis] for p in points)) / 2
+            for axis in ("lat", "lng")
+        )
+        self.anchors = [
+            0.0,
+            *range(self.OFFSET_INTERVAL, math.ceil(self.base.length), self.OFFSET_INTERVAL),
+            self.base.length,
+        ]
+        sample_distances = sorted({
+            *self.base.distances,
+            *self.anchors,
+            *range(self.INTERPOLATION_INTERVAL, math.ceil(self.base.length), self.INTERPOLATION_INTERVAL),
+        })
+        self.samples = []
+        for distance in sample_distances:
+            point = self.base.position_at(distance)
+            bearing = Geodesic.WGS84.Inverse(*self.center, point["lat"], point["lng"])["azi2"]
+            self.samples.append((distance, point, bearing))
+
+    def new_lap(self, rng: random.Random) -> TrackLap:
+        offsets = [0.0]
+        for distance in self.anchors[1:-1]:
+            # Taper the last sample if the distance to the common start is short.
+            taper = min(1.0, (self.base.length - distance) / self.OFFSET_INTERVAL)
+            offsets.append(taper * truncated_gaussian(rng, self.OFFSET_STDDEV, self.MAX_OFFSET))
+        offsets.append(0.0)
+
+        points = [self.base.points[0]]
+        for distance, point, bearing in self.samples[1:-1]:
+            index = bisect_right(self.anchors, distance)
+            start, end = self.anchors[index - 1], self.anchors[index]
+            fraction = (distance - start) / (end - start)
+            weight = fraction * fraction * (3 - 2 * fraction)
+            offset = offsets[index - 1] + weight * (offsets[index] - offsets[index - 1])
+            shifted = Geodesic.WGS84.Direct(point["lat"], point["lng"], bearing, offset)
+            points.append({"lat": shifted["lat2"], "lng": shifted["lon2"]})
+        points.append(self.base.points[-1])
+        return TrackLap(points)
+
+
+async def run_track(dvt, loc: list, dt=0.2) -> None:
+    route = TrackRoute([bd09Towgs84(point) for point in loc])
+    lap_rng = random.Random()
+    lap = route.new_lap(lap_rng)
+    next_lap = route.new_lap(lap_rng)
+    lap_start = 0.0
+
+    pace_rng = random.Random()
+    kilometer = 0
+    kilometer_start = 0
+    pace = KilometerPace(TRACK_PACE_SECONDS[0], pace_rng)
+    started_at = time.monotonic()
+    tick = 0
+    while True:
+        elapsed = tick * dt
+        while elapsed >= kilometer_start + pace.duration:
+            kilometer_start += pace.duration
+            kilometer += 1
+            pace_index = min(kilometer, len(TRACK_PACE_SECONDS) - 1)
+            pace = KilometerPace(TRACK_PACE_SECONDS[pace_index], pace_rng)
+        distance = 1000 * kilometer + pace.distance_at(elapsed - kilometer_start)
+        while distance >= lap_start + lap.length:
+            lap_start += lap.length
+            lap = next_lap or route.new_lap(lap_rng)
+            next_lap = None
+        position = lap.position_at(distance - lap_start)
+        await location.set_location(dvt, **position)
+        write_current_location(position)
+        if next_lap is None:
+            next_lap = route.new_lap(lap_rng)
+
+        # Use absolute deadlines so slow sends do not accumulate delay.
+        now = time.monotonic()
+        tick = max(tick + 1, math.ceil((now - started_at) / dt))
+        await asyncio.sleep(max(0.0, started_at + tick * dt - now))
+
 
 async def run(dvt, loc: list, v, d=15):
     random.seed(time.time())

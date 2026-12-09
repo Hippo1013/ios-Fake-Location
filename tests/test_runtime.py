@@ -1,5 +1,8 @@
 import asyncio
+import random
 import unittest
+from itertools import pairwise
+from statistics import mean
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -75,6 +78,112 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         expected = run.bd09Towgs84(point)
         session.set.assert_awaited_once_with(expected['lat'], expected['lng'])
         publish.assert_called_once_with(expected)
+
+    async def test_track_pacing_is_selected_by_route_file(self):
+        points = [{'lat': 30, 'lng': 120}, {'lat': 30.001, 'lng': 120}]
+        session = SimpleNamespace(attempted=False)
+        for route_file in ('ZJG_route.txt', 'HN_route.txt', 'YQ_route.txt', 'DuanQiao_route.txt'):
+            with self.subTest(route_file=route_file):
+                regular_route = route_file == 'DuanQiao_route.txt'
+                config = SimpleNamespace(routeConfig=route_file, v=3.3 if regular_route else None)
+                with (
+                    patch('config.config', config),
+                    patch('init.route.get_route', return_value=points),
+                    patch('init.init.init', new_callable=AsyncMock),
+                    patch('driver.backend.open_location_session') as open_session,
+                    patch('run.run_track', new_callable=AsyncMock) as track,
+                    patch('run.run', new_callable=AsyncMock) as regular,
+                ):
+                    open_session.return_value.__aenter__.return_value = session
+                    await main.run_session()
+                if regular_route:
+                    regular.assert_awaited_once_with(session, points, 3.3)
+                    track.assert_not_awaited()
+                else:
+                    track.assert_awaited_once_with(session, points)
+                    regular.assert_not_awaited()
+
+    async def test_track_pacing_wraps_the_loop_and_continues_after_three_km(self):
+        start = {'lat': 0.0, 'lng': 0.0}
+        turn = {'lat': 0.0, 'lng': 0.009}
+        split_distances = {0: 0, 343: 1000, 678: 2000, 1007: 3000, 1336: 4000}
+        clock = 0.0
+        sent = {}
+
+        async def send(lat, lng):
+            nonlocal clock
+            if clock in split_distances:
+                sent[clock] = {'lat': lat, 'lng': lng}
+            clock += 0.04
+
+        async def sleep(delay):
+            nonlocal clock
+            clock += delay
+            if clock > 1336:
+                raise asyncio.CancelledError
+
+        with (
+            patch('run.time', SimpleNamespace(monotonic=lambda: clock)),
+            patch('run.asyncio.sleep', sleep),
+            patch('run.bd09Towgs84', side_effect=lambda point: point),
+            patch.object(run.TrackRoute, 'new_lap', lambda route, rng: route.base),
+            patch('run.write_current_location'),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await run.run_track(SimpleNamespace(set=send), [start, turn, start], dt=1)
+
+        self.assertEqual(sent.keys(), split_distances.keys())
+        half_lap = run.geodistance(start, turn)
+        for second, distance in split_distances.items():
+            lap_offset = distance % (2 * half_lap)
+            expected = min(lap_offset, 2 * half_lap - lap_offset)
+            self.assertAlmostEqual(run.geodistance(start, sent[second]), expected, places=6)
+
+    def test_track_speed_varies_within_bounds_and_preserves_the_kilometer_average(self):
+        rng = random.Random(17)
+        for duration in (343, 335, 329):
+            with self.subTest(duration=duration):
+                profile = run.KilometerPace(duration, rng)
+                self.assertEqual(len(profile.anchor_times), 11)
+                for index, elapsed in enumerate(profile.anchor_times):
+                    self.assertAlmostEqual(profile.distance_at(elapsed), index * 100, places=8)
+                distances = [profile.distance_at(tick / 5) for tick in range(duration * 5 + 1)]
+                speeds = [(end - start) * 5 for start, end in pairwise(distances)]
+                target = 1000 / duration
+                self.assertEqual(distances[0], 0)
+                self.assertEqual(distances[-1], 1000)
+                self.assertAlmostEqual(mean(speeds), target, places=12)
+                self.assertGreaterEqual(min(speeds), target * 0.92 - 1e-9)
+                self.assertLessEqual(max(speeds), target * 1.08 + 1e-9)
+                self.assertLess(min(speeds), target * 0.99)
+                self.assertGreater(max(speeds), target * 1.01)
+
+    def test_track_laps_vary_radially_with_a_common_start(self):
+        points = [
+            {'lat': 30.0, 'lng': 120.0},
+            {'lat': 30.0, 'lng': 120.001},
+            {'lat': 30.001, 'lng': 120.001},
+            {'lat': 30.001, 'lng': 120.0},
+        ]
+        route = run.TrackRoute(points)
+        rng = random.Random(38)
+        first = route.new_lap(rng)
+        second = route.new_lap(rng)
+        center = dict(zip(('lat', 'lng'), route.center))
+        self.assertEqual(route.anchors[:4], [0.0, 10, 20, 30])
+        self.assertEqual(route.base.points, [*points, points[0]])
+        self.assertNotEqual(first.points, second.points)
+        for lap in (first, second):
+            self.assertEqual(lap.position_at(0), points[0])
+            self.assertEqual(lap.position_at(lap.length), points[0])
+            signed_offsets = []
+            for (_, base, _), actual in zip(route.samples, lap.points, strict=True):
+                radial = run.geodistance(center, actual) - run.geodistance(center, base)
+                self.assertAlmostEqual(abs(radial), run.geodistance(base, actual), places=5)
+                signed_offsets.append(radial)
+            self.assertGreater(max(signed_offsets), 0.2)
+            self.assertLess(min(signed_offsets), -0.2)
+            self.assertLessEqual(max(map(abs, signed_offsets)), 1.50001)
 
     async def test_no_device_wait_is_cancellable(self):
         with patch('driver.connect.list_devices', AsyncMock(return_value=[])), patch('driver.connect.status'):

@@ -8,14 +8,18 @@ from pathlib import Path
 import coloredlogs
 
 from util.environment import check_environment
+from util.route import is_track_route, track_pace_label
 from util.runtime import status, stop_requested
 
 
-async def simulate(session, points, speed) -> None:
+async def simulate(session, points, speed, *, track_pace=False) -> None:
     import run
 
     try:
-        await run.run(session, points, speed)
+        if track_pace:
+            await run.run_track(session, points)
+        else:
+            await run.run(session, points, speed)
     finally:
         if session.attempted:
             status("stopping", "正在清除模拟位置……")
@@ -37,15 +41,24 @@ async def run_session() -> None:
     from driver.backend import open_location_session
     from init import init, route
 
+    route_file = config.config.routeConfig
     points = route.get_route()
-    speed = float(config.config.v)
-    if len(points) < 2 or not math.isfinite(speed) or not 0 < speed < 60:
-        raise ValueError("路线至少需要两个坐标，速度必须大于 0 且小于 60 m/s。")
+    if len(points) < 2:
+        raise ValueError("路线至少需要两个坐标。")
+    track_pace = is_track_route(route_file)
+    if track_pace:
+        speed = None
+        pace = f"配速 {track_pace_label()}，3 公里后保持末段配速"
+    else:
+        speed = float(config.config.v)
+        if not math.isfinite(speed) or not 0 < speed < 60:
+            raise ValueError("速度必须大于 0 且小于 60 m/s。")
+        pace = f"速度约 {speed} m/s"
     device = await init.init()
     image_dir = Path(getattr(config.config, "imageDir", "DeveloperDiskImage"))
     async with open_location_session(device, image_dir=image_dir) as session:
-        print(f"路线：{config.config.routeConfig}，速度约 {speed} m/s", flush=True)
-        await simulate(session, points, speed)
+        print(f"路线：{route_file}，{pace}", flush=True)
+        await simulate(session, points, speed, track_pace=track_pace)
 
 
 async def wait_for_stop(stop: asyncio.Event) -> None:
