@@ -1,33 +1,9 @@
 @echo off
 setlocal
-
-set "PROJECT_DIR=%~dp0"
-set "CONDA_BAT="
-
-if defined CONDA_EXE (
-    for %%I in ("%CONDA_EXE%") do set "CONDA_BAT=%%~dpIconda.bat"
-)
-
-if not exist "%CONDA_BAT%" set "CONDA_BAT=%USERPROFILE%\anaconda3\condabin\conda.bat"
-if not exist "%CONDA_BAT%" set "CONDA_BAT=%USERPROFILE%\miniconda3\condabin\conda.bat"
-if not exist "%CONDA_BAT%" set "CONDA_BAT=C:\ProgramData\anaconda3\condabin\conda.bat"
-if not exist "%CONDA_BAT%" set "CONDA_BAT=C:\ProgramData\miniconda3\condabin\conda.bat"
-if not exist "%CONDA_BAT%" set "CONDA_BAT=D:\Anaconda\condabin\conda.bat"
-
-if not exist "%CONDA_BAT%" (
-    echo conda.bat not found.
-    pause
-    exit /b 1
-)
-
-call "%CONDA_BAT%" activate RealRun
-if errorlevel 1 (
-    echo Failed to activate RealRun.
-    pause
-    exit /b 1
-)
-
-cd /d "%PROJECT_DIR%"
+call "%~dp0activate_realrun.cmd" || goto failed
 python desktop_app.py
-
-if errorlevel 1 pause
+if not errorlevel 1 exit /b 0
+:failed
+echo Check RealRun with setup_realrun_windows.cmd
+pause
+exit /b 1

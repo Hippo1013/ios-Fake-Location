@@ -6,6 +6,8 @@ hiddenimports = [
     "PySide6.QtCore",
     "PySide6.QtGui",
     "PySide6.QtWidgets",
+    "PySide6.QtWebEngineCore",
+    "PySide6.QtWebEngineWidgets",
 ]
 
 a = Analysis(
@@ -24,6 +26,8 @@ a = Analysis(
         ("assets/app_icon.png", "assets"),
         ("*_route.txt", "."),
         ("config.yaml", "."),
+        ("assets/map", "assets/map"),
+        ("requirements.txt", "."),
     ],
     hiddenimports=hiddenimports,
     hookspath=[],
@@ -46,10 +50,10 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
     icon="assets/app_icon.ico",
-    uac_admin=True,
+    uac_admin=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
@@ -63,7 +67,7 @@ coll = COLLECT(
     a.zipfiles,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     name="FakeLocation",
 )
