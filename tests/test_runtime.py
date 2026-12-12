@@ -1,4 +1,5 @@
 import asyncio
+import math
 import random
 import unittest
 from itertools import pairwise
@@ -12,7 +13,7 @@ import run
 from driver import connect
 from driver.location import LocationSession
 from init import developer_image, tunnel
-from util import environment, route as route_utils
+from util import curve, environment, route as route_utils
 
 
 class RuntimeTests(unittest.IsolatedAsyncioTestCase):
@@ -171,8 +172,10 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                         span = min(width, distance - profile.anchors[i])
                         if span <= 0:
                             break
-                        start, end = profile.pace_factors[i:i + 2]
-                        average = start + (end - start) * span / (2 * width)
+                        # Simpson's rule is exact for a cubic, including partial spans.
+                        value = profile.segments[i].value
+                        u = span / width
+                        average = (value(0) + 4 * value(u / 2) + value(u)) / 6
                         elapsed += average * span * duration / 1000
                     self.assertAlmostEqual(profile.distance_at(elapsed), distance, places=8)
                 self.assertAlmostEqual(elapsed, duration, places=9)
@@ -186,6 +189,51 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(max(speeds), target * 1.08 + 1e-9)
                 self.assertLess(min(speeds), target * 0.99)
                 self.assertGreater(max(speeds), target * 1.01)
+
+    def test_track_split_boundaries_minimize_speed_change(self):
+        rng = random.Random(5)
+        for plan in ((343, 335, 329), (313, 365, 299), (373, 305, 359)):
+            profiles = [run.KilometerPace.for_split(plan, i, rng) for i in range(5)]
+            self.assertEqual([p.duration for p in profiles], [*plan, plan[-1], plan[-1]])
+            self.assertNotEqual(profiles[-1].segments, profiles[-2].segments)
+            for p in profiles:
+                elapsed = 0
+                for (left, right), segment in zip(pairwise(p.anchors), p.segments, strict=True):
+                    for k in range(21):
+                        speed = 1 / segment.value(k / 20)
+                        self.assertTrue(0.92 - 1e-12 <= speed <= 1.08 + 1e-12)
+                    area = (segment.value(0) + 4 * segment.value(0.5) + segment.value(1)) / 6
+                    elapsed += (right - left) * area * p.seconds_per_meter
+                self.assertAlmostEqual(elapsed, p.duration, places=9)
+            for before, after in pairwise(profiles):
+                a = 1 / (before.seconds_per_meter * before.segments[-1].value(1))
+                b = 1 / (after.seconds_per_meter * after.segments[0].value(0))
+                fast, slow = sorted((before.duration, after.duration))
+                gap = max(0, 920 / fast - 1080 / slow)
+                self.assertAlmostEqual(abs(a - b), gap, places=10)
+
+    def test_track_noise_has_distance_correlation_and_bounded_smooth_segments(self):
+        for noise in (run.TrackRoute.LATERAL, run.KilometerPace.SPEED):
+            rng = random.Random(32)
+            anchors, widths, values = noise.sample(3000 * noise.interval, rng)
+            self.assertEqual(len(anchors), len(values) + 2)
+            self.assertTrue(all(0.65 * noise.interval <= h <= 1.35 * noise.interval for h in widths))
+            self.assertLessEqual(max(map(abs, values)), noise.limit)
+            variance = mean(v * v for v in values)
+            self.assertGreater(variance, (0.4 * noise.limit) ** 2)
+            adjacent = mean(a * b for a, b in pairwise(values)) / variance
+            self.assertTrue(0.25 < adjacent < 0.5)
+            knots = [0, *values, 0]
+            segments = curve.bounded_segments(widths, knots)
+            slope = 0
+            for (a, b), h, segment in zip(pairwise(knots), widths, segments, strict=True):
+                self.assertAlmostEqual(segment.value(0), a)
+                self.assertAlmostEqual(segment.value(1), b)
+                self.assertAlmostEqual(segment.derivative(0) / h, slope)
+                slope = segment.derivative(1) / h
+                for k in range(1, 10):
+                    self.assertTrue(min(a, b) <= segment.value(k / 10) <= max(a, b))
+            self.assertAlmostEqual(slope, 0)
 
     def test_track_laps_share_only_their_adjacent_endpoints(self):
         for filename in sorted(route_utils.TRACK_ROUTES):
@@ -209,12 +257,12 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         rng = MagicMock()
         rng.gauss.side_effect = [1.5, 1.5, 1.75, 0.0]
         self.assertEqual(route.sample_shift(rng), (1.75, 0.0))
-        anchors = run.random_anchors(route.base.length, 10, random.Random(3))
+        anchors = curve.random_anchors(route.base.length, 10, random.Random(3))
         self.assertTrue(all(6.5 <= b - a <= 13.5 for a, b in pairwise(anchors)))
         with (
             patch.object(route, 'sample_shift', side_effect=[(1.75, 0), (-1.75, 0)]),
-            patch('run.random_anchors', return_value=anchors),
-            patch('run.truncated_gaussian', return_value=0),
+            patch('util.curve.random_anchors', return_value=anchors),
+            patch.object(route, 'local_offset', return_value=(0, 0)),
         ):
             lap = route.new_lap(random.Random(2))
         distances = sorted(route.sample_distances.union(anchors))
@@ -229,24 +277,30 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(east[-1], -1.75, places=5)
         self.assertLess(max(abs(a - b) for a, b in pairwise(east)), 0.43)
 
-    def test_track_local_offsets_remain_radial_and_bounded(self):
+    def test_track_local_offsets_follow_the_normal_and_include_corner_rounding(self):
         points = [{'lat': 30, 'lng': 120}, {'lat': 30, 'lng': 120.001},
                   {'lat': 30.001, 'lng': 120.001}, {'lat': 30.001, 'lng': 120}]
         route = run.TrackRoute(points)
-        center = dict(zip(('lat', 'lng'), route.center))
-        anchors = run.random_anchors(route.base.length, 10, random.Random(38))
+        # On the eastbound straight, positive lateral motion points north
+        # even near the beginning of the straight, away from its midpoint.
+        east, north = route.local_offset(10, 1.25)
+        self.assertAlmostEqual(east, 0, places=4)
+        self.assertAlmostEqual(north, 1.25, places=4)
+        vertex = route.base.distances[1]
+        self.assertEqual(route.local_offset(vertex, 0), (0, 0))
+        self.assertGreater(math.hypot(*route.local_offset(vertex - 2, 0)), 0.1)
+        anchors = curve.random_anchors(route.base.length, 10, random.Random(38))
         with patch.object(route, 'sample_shift', return_value=(0, 0)), \
-             patch('run.random_anchors', return_value=anchors):
+             patch('util.curve.random_anchors', return_value=anchors):
             lap = route.new_lap(random.Random(38))
-        signed_offsets = []
+        offsets = []
         for distance, actual in zip(sorted(route.sample_distances.union(anchors)), lap.points, strict=True):
             base = route.base.position_at(distance)
-            radial = run.geodistance(center, actual) - run.geodistance(center, base)
-            self.assertAlmostEqual(abs(radial), run.geodistance(base, actual), places=5)
-            signed_offsets.append(radial)
-        self.assertGreater(max(signed_offsets), 0.2)
-        self.assertLess(min(signed_offsets), -0.2)
-        self.assertLessEqual(max(map(abs, signed_offsets)), 1.50001)
+            self.assertLessEqual(run.geodistance(base, actual), 1.50001)
+            if 6 < distance < vertex - 6:
+                offsets.append((actual['lat'] - base['lat']) * 110850)
+        self.assertGreater(max(offsets), 0.2)
+        self.assertLess(min(offsets), -0.2)
 
     async def test_no_device_wait_is_cancellable(self):
         with patch('driver.connect.list_devices', AsyncMock(return_value=[])), patch('driver.connect.status'):
