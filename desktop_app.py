@@ -2,7 +2,6 @@ import json
 import math
 import os
 import re
-from util.desktop import app_data, python_options, runner_lock
 import shutil
 import subprocess
 import sys
@@ -17,6 +16,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, QTimer, Qt, QUrl
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QTextCursor
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
+from util.desktop import app_data, python_options, runner_lock
 from util.map_server import MapAssetServer
 from util.map_coordinates import wgs84_to_gcj02, gcj02_to_bd09
 from PySide6.QtWidgets import (
@@ -568,7 +568,9 @@ class DesktopLauncher(QMainWindow):
         layout.setSpacing(0)
 
         top_bar = QHBoxLayout()
-        top_bar.setContentsMargins(0, 0, 0, 0)
+        # Windows places the native minimize/maximize/close buttons on the right.
+        caption_space = 144 if self.titlebar_inset and sys.platform == "win32" else 0
+        top_bar.setContentsMargins(0, 0, caption_space, 0)
         top_bar.addStretch()
         self.status_chip = QLabel()
         self.status_chip.setObjectName("statusChip")
@@ -1050,6 +1052,14 @@ def main() -> int:
         python = find_runner_python()
         if not python or not window.routes:
             return 2
+        for row in range(window.route_list.count()):
+            window.route_list.setCurrentRow(row)
+            if window.selected_route_preview_location() is None:
+                return 6
+            track = route_utils.is_track_route(window.selected_route())
+            if track != ("基准配速" in window.summary_speed_val.text()):
+                return 7
+        window.refresh_from_config()
         check_runner_python(python)
         with python_options(python) as options:
             subprocess.run(
@@ -1057,6 +1067,7 @@ def main() -> int:
                  "pymobiledevice3.remote.userspace_tunnel"],
                 cwd=PROJECT_DIR, check=True, timeout=30, **options,
             )
+
         def verify_page(ok):
             if not ok:
                 app.exit(3)
@@ -1065,7 +1076,10 @@ def main() -> int:
                 "typeof L === 'object' && typeof window.updatePosition === 'function'",
                 lambda ready: app.exit(0 if ready else 4),
             )
-        window.map_panel.web_view.loadFinished.connect(verify_page)
+        if window.map_panel.ready:
+            QTimer.singleShot(0, lambda: verify_page(True))
+        else:
+            window.map_panel.web_view.loadFinished.connect(verify_page)
         QTimer.singleShot(30000, lambda: app.exit(5))
     return app.exec()
 

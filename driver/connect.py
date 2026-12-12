@@ -1,7 +1,7 @@
 import asyncio
 
 from pymobiledevice3.exceptions import (
-    NoDeviceConnectedError, NotPairedError, PairingDialogResponsePendingError,
+    ConnectionFailedToUsbmuxdError, NoDeviceConnectedError, NotPairedError, PairingDialogResponsePendingError,
     PasswordRequiredError,
 )
 from pymobiledevice3.lockdown import create_using_usbmux
@@ -31,6 +31,11 @@ async def get_usbmux_lockdownclient():
                 ready = True
                 return lockdown
             message = "设备已连接，请解锁并保持在主屏幕。"
+        except ConnectionFailedToUsbmuxdError as exc:
+            raise RuntimeError(
+                "无法连接 Apple Mobile Device Service。请安装 Apple Devices 或 iTunes，"
+                "确认服务已启动并能识别手机，再重新启动定位。"
+            ) from exc
         except NoDeviceConnectedError:
             message = "等待 USB 设备：请连接并解锁 iPhone 或 iPad。"
         except (NotPairedError, PairingDialogResponsePendingError):
