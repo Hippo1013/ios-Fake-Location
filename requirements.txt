@@ -3,5 +3,5 @@ PyYAML>=6.0,<7
 coloredlogs>=15.0,<16
 geopy>=2.4,<3
 packaging>=23
-pymobiledevice3==11.20.2
+pymobiledevice3==11.74.0
 pyinstaller>=6.0,<7
