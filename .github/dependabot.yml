@@ -2,6 +2,13 @@ version: 2
 updates:
   - package-ecosystem: "pip"
     directory: "/"
+    target-branch: "windows"
+    schedule:
+      interval: "daily"
+    open-pull-requests-limit: 10
+  - package-ecosystem: "pip"
+    directory: "/"
+    target-branch: "macos"
     schedule:
       interval: "daily"
     open-pull-requests-limit: 10
