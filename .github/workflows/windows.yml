@@ -1,0 +1,40 @@
+name: Windows desktop
+on:
+  push:
+    branches: [feature/desktop-launcher]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          activate-environment: RealRun
+          python-version: '3.11'
+      - name: Install dependencies and test Windows launcher
+        shell: cmd
+        run: |
+          call setup_realrun_windows.cmd || exit /b 1
+          call activate_realrun.cmd || exit /b 1
+          python -m unittest discover -s tests -v || exit /b 1
+          node tests/test_live_map.js || exit /b 1
+          call build_desktop_app.cmd || exit /b 1
+          python tests/smoke_windows.py || exit /b 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FakeLocation-Windows-x64
+          path: |
+            dist/FakeLocation/
+            setup_realrun_windows.cmd
+            activate_realrun.cmd
+            requirements.txt
+            README.md
+            LICENSE
+          if-no-files-found: error
+          retention-days: 14
