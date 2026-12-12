@@ -2,6 +2,7 @@ import asyncio
 import random
 import unittest
 from itertools import pairwise
+from pathlib import Path
 from statistics import mean
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -11,7 +12,7 @@ import run
 from driver import connect
 from driver.location import LocationSession
 from init import developer_image, tunnel
-from util import environment
+from util import environment, route as route_utils
 
 
 class RuntimeTests(unittest.IsolatedAsyncioTestCase):
@@ -106,7 +107,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_track_pacing_wraps_the_loop_and_continues_after_three_km(self):
         start = {'lat': 0.0, 'lng': 0.0}
         turn = {'lat': 0.0, 'lng': 0.009}
-        split_distances = {0: 0, 343: 1000, 678: 2000, 1007: 3000, 1336: 4000}
+        split_distances = {0: 0, 325: 1000, 675: 2000, 995: 3000, 1315: 4000}
         clock = 0.0
         sent = {}
 
@@ -119,10 +120,11 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         async def sleep(delay):
             nonlocal clock
             clock += delay
-            if clock > 1336:
+            if clock > max(split_distances):
                 raise asyncio.CancelledError
 
         with (
+            patch('run.session_paces', return_value=(325, 350, 320)) as sample,
             patch('run.time', SimpleNamespace(monotonic=lambda: clock)),
             patch('run.asyncio.sleep', sleep),
             patch('run.bd09Towgs84', side_effect=lambda point: point),
@@ -132,6 +134,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await run.run_track(SimpleNamespace(set=send), [start, turn, start], dt=1)
 
+        sample.assert_called_once()
         self.assertEqual(sent.keys(), split_distances.keys())
         half_lap = run.geodistance(start, turn)
         for second, distance in split_distances.items():
@@ -139,14 +142,40 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             expected = min(lap_offset, 2 * half_lap - lap_offset)
             self.assertAlmostEqual(run.geodistance(start, sent[second]), expected, places=6)
 
+    def test_track_session_pace_sampling(self):
+        rng = MagicMock()
+        rng.gauss.side_effect = [30.1, -30.2, -30, 30, 0.7]
+        self.assertEqual(run.session_paces(rng), (313, 365, 330))
+        self.assertEqual(rng.gauss.call_count, 5)
+        rng = random.Random(77)
+        plans = [run.session_paces(rng) for _ in range(100)]
+        for base, splits in zip(route_utils.TRACK_PACE_SECONDS, zip(*plans), strict=True):
+            self.assertLess(min(splits), base)
+            self.assertGreater(max(splits), base)
+            self.assertLessEqual(max(abs(t - base) for t in splits), 30)
+
     def test_track_speed_varies_within_bounds_and_preserves_the_kilometer_average(self):
         rng = random.Random(17)
-        for duration in (343, 335, 329):
+        for duration in (299, 329, 335, 343, 373):
             with self.subTest(duration=duration):
                 profile = run.KilometerPace(duration, rng)
-                self.assertEqual(len(profile.anchor_times), 11)
-                for index, elapsed in enumerate(profile.anchor_times):
-                    self.assertAlmostEqual(profile.distance_at(elapsed), index * 100, places=8)
+                widths = [b - a for a, b in pairwise(profile.anchors)]
+                self.assertTrue(all(65 <= w <= 135 for w in widths))
+                self.assertGreater(len(set(widths)), 1)
+                for distance, elapsed in zip(profile.anchors, profile.anchor_times, strict=True):
+                    self.assertAlmostEqual(profile.distance_at(elapsed), distance, places=8)
+                # Integrate independently at each 100 m mark, even between random anchors.
+                for distance in range(100, 1001, 100):
+                    elapsed = 0.0
+                    for i, width in enumerate(widths):
+                        span = min(width, distance - profile.anchors[i])
+                        if span <= 0:
+                            break
+                        start, end = profile.pace_factors[i:i + 2]
+                        average = start + (end - start) * span / (2 * width)
+                        elapsed += average * span * duration / 1000
+                    self.assertAlmostEqual(profile.distance_at(elapsed), distance, places=8)
+                self.assertAlmostEqual(elapsed, duration, places=9)
                 distances = [profile.distance_at(tick / 5) for tick in range(duration * 5 + 1)]
                 speeds = [(end - start) * 5 for start, end in pairwise(distances)]
                 target = 1000 / duration
@@ -158,32 +187,66 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLess(min(speeds), target * 0.99)
                 self.assertGreater(max(speeds), target * 1.01)
 
-    def test_track_laps_vary_radially_with_a_common_start(self):
-        points = [
-            {'lat': 30.0, 'lng': 120.0},
-            {'lat': 30.0, 'lng': 120.001},
-            {'lat': 30.001, 'lng': 120.001},
-            {'lat': 30.001, 'lng': 120.0},
-        ]
+    def test_track_laps_share_only_their_adjacent_endpoints(self):
+        for filename in sorted(route_utils.TRACK_ROUTES):
+            with self.subTest(filename=filename):
+                source = Path(__file__).resolve().parents[1] / filename
+                points = [run.bd09Towgs84(p) for p in route_utils.parse_route(source.read_text())]
+                route = run.TrackRoute(points)
+                rng = random.Random(38)
+                laps = [route.new_lap(rng) for _ in range(3)]
+                self.assertEqual(route.base.points, [*points, points[0]])
+                for first, second in pairwise(laps):
+                    self.assertEqual(first.points[-1], second.points[0])
+                    self.assertNotEqual(first.points[0], second.points[0])
+                    self.assertLessEqual(run.geodistance(points[0], first.points[0]), 1.75001)
+                    self.assertAlmostEqual(first.length, sum(run.geodistance(a, b)
+                                           for a, b in pairwise(first.points)), places=8)
+
+    def test_track_translation_is_a_bounded_vector_with_a_smooth_join(self):
+        points = [{'lat': 30.0, 'lng': 120.0}, {'lat': 30.001, 'lng': 120.0}]
         route = run.TrackRoute(points)
-        rng = random.Random(38)
-        first = route.new_lap(rng)
-        second = route.new_lap(rng)
+        rng = MagicMock()
+        rng.gauss.side_effect = [1.5, 1.5, 1.75, 0.0]
+        self.assertEqual(route.sample_shift(rng), (1.75, 0.0))
+        anchors = run.random_anchors(route.base.length, 10, random.Random(3))
+        self.assertTrue(all(6.5 <= b - a <= 13.5 for a, b in pairwise(anchors)))
+        with (
+            patch.object(route, 'sample_shift', side_effect=[(1.75, 0), (-1.75, 0)]),
+            patch('run.random_anchors', return_value=anchors),
+            patch('run.truncated_gaussian', return_value=0),
+        ):
+            lap = route.new_lap(random.Random(2))
+        distances = sorted(route.sample_distances.union(anchors))
+        east = []
+        for distance, actual in zip(distances, lap.points, strict=True):
+            base = route.base.position_at(distance)
+            shift = run.geodistance(base, actual)
+            self.assertLessEqual(shift, 1.75001)
+            east.append(shift if actual['lng'] > base['lng'] else -shift)
+            if distance <= route.base.length - 25:
+                self.assertAlmostEqual(east[-1], 1.75, places=5)
+        self.assertAlmostEqual(east[-1], -1.75, places=5)
+        self.assertLess(max(abs(a - b) for a, b in pairwise(east)), 0.43)
+
+    def test_track_local_offsets_remain_radial_and_bounded(self):
+        points = [{'lat': 30, 'lng': 120}, {'lat': 30, 'lng': 120.001},
+                  {'lat': 30.001, 'lng': 120.001}, {'lat': 30.001, 'lng': 120}]
+        route = run.TrackRoute(points)
         center = dict(zip(('lat', 'lng'), route.center))
-        self.assertEqual(route.anchors[:4], [0.0, 10, 20, 30])
-        self.assertEqual(route.base.points, [*points, points[0]])
-        self.assertNotEqual(first.points, second.points)
-        for lap in (first, second):
-            self.assertEqual(lap.position_at(0), points[0])
-            self.assertEqual(lap.position_at(lap.length), points[0])
-            signed_offsets = []
-            for (_, base, _), actual in zip(route.samples, lap.points, strict=True):
-                radial = run.geodistance(center, actual) - run.geodistance(center, base)
-                self.assertAlmostEqual(abs(radial), run.geodistance(base, actual), places=5)
-                signed_offsets.append(radial)
-            self.assertGreater(max(signed_offsets), 0.2)
-            self.assertLess(min(signed_offsets), -0.2)
-            self.assertLessEqual(max(map(abs, signed_offsets)), 1.50001)
+        anchors = run.random_anchors(route.base.length, 10, random.Random(38))
+        with patch.object(route, 'sample_shift', return_value=(0, 0)), \
+             patch('run.random_anchors', return_value=anchors):
+            lap = route.new_lap(random.Random(38))
+        signed_offsets = []
+        for distance, actual in zip(sorted(route.sample_distances.union(anchors)), lap.points, strict=True):
+            base = route.base.position_at(distance)
+            radial = run.geodistance(center, actual) - run.geodistance(center, base)
+            self.assertAlmostEqual(abs(radial), run.geodistance(base, actual), places=5)
+            signed_offsets.append(radial)
+        self.assertGreater(max(signed_offsets), 0.2)
+        self.assertLess(min(signed_offsets), -0.2)
+        self.assertLessEqual(max(map(abs, signed_offsets)), 1.50001)
 
     async def test_no_device_wait_is_cancellable(self):
         with patch('driver.connect.list_devices', AsyncMock(return_value=[])), patch('driver.connect.status'):

@@ -210,8 +210,7 @@ Stop with `Ctrl+C` so the cleanup step can clear the simulated location.
 - Route files use the `*_route.txt` pattern.
 - The desktop launcher automatically updates `routeConfig` in `config.yaml`.
 - Route files are BD-09 source coordinates. The runner converts them to WGS-84 before sending coordinates to iOS.
-- `ZJG`, `HN`, and `YQ` lap routes average 5:43, 5:35, and 5:29 per kilometre for the first three kilometres. They continue averaging 5:29/km until stopped. The runner samples speed every 100 metres and varies it smoothly within ±8% of the target while preserving each kilometre's duration. Other routes use the configured `v`.
-- For those three routes, the runner prepares the next lap in advance. It samples radial offsets every 10 metres of the original route, limits them to ±1.5 metres, and joins laps at the original start. Pacing uses the resulting lap lengths.
+- For [ZJG, HN and YQ](docs/routes.md), the desktop card shows baseline paces. Each run draws independent offsets of up to ±30 s/km around **5:43, 5:35 and 5:29/km**. The log shows the session targets. After 3 km the runner keeps that session's third target. Each lap translates by up to 1.75 m and blends into the next over its last 25 m. Local radial offsets (±1.5 m) and speed variations (±8%) use irregular spacing. Other routes use the configured `v`.
 - `imageDir` optionally supplies local classic developer images for iOS 16 and earlier.
 
 ## Validation

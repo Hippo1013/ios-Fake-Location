@@ -48,7 +48,7 @@ async def run_session() -> None:
     track_pace = is_track_route(route_file)
     if track_pace:
         speed = None
-        pace = f"配速 {track_pace_label()}，3 公里后保持末段配速"
+        pace = f"基准配速 {track_pace_label()}"
     else:
         speed = float(config.config.v)
         if not math.isfinite(speed) or not 0 < speed < 60:

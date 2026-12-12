@@ -18,7 +18,7 @@ from geographiclib.geodesic import Geodesic
 from geopy.distance import geodesic
 
 from driver import location
-from util.route import TRACK_PACE_SECONDS
+from util.route import TRACK_PACE_LIMIT, TRACK_PACE_SECONDS, TRACK_PACE_STDDEV, track_pace_label
 
 
 def write_current_location(position: dict) -> None:
@@ -184,31 +184,53 @@ def truncated_gaussian(rng: random.Random, stddev: float, limit: float) -> float
             return sample
 
 
+def session_paces(rng: random.Random) -> tuple[int, ...]:
+    return tuple(
+        base + round(truncated_gaussian(rng, TRACK_PACE_STDDEV, TRACK_PACE_LIMIT))
+        for base in TRACK_PACE_SECONDS
+    )
+
+
+def random_anchors(length: float, interval: float, rng: random.Random) -> list[float]:
+    """Vary spacing by up to 35%, leaving room for a full final interval."""
+    low, high = 0.65 * interval, 1.35 * interval
+    anchors = [0.0]
+    while (remaining := length - anchors[-1]) > high:
+        step = rng.uniform(low, min(high, remaining - low))
+        anchors.append(anchors[-1] + step)
+    return [*anchors, length]
+
+
 class KilometerPace:
     SAMPLE_DISTANCE = 100
-    SPEED_STDDEV = 0.035
+    SPEED_STDDEV = 0.055
     MAX_SPEED_OFFSET = 0.08
 
     def __init__(self, duration: int, rng: random.Random):
         self.duration = duration
         self.seconds_per_meter = duration / 1000
-        interval_count = 1000 // self.SAMPLE_DISTANCE
+        self.anchors = random_anchors(1000, self.SAMPLE_DISTANCE, rng)
+        widths = [b - a for a, b in pairwise(self.anchors)]
         speed_offsets = [
             truncated_gaussian(rng, self.SPEED_STDDEV, self.MAX_SPEED_OFFSET)
-            for _ in range(interval_count - 1)
+            for _ in self.anchors[1:-1]
         ]
 
         # Integrate seconds per metre over distance to fix the total split time.
         pace_factors = [1 / (1 + offset) for offset in speed_offsets]
-        mean = math.fsum(pace_factors) / len(pace_factors)
+        # Each interior anchor contributes half the width of each adjacent interval.
+        weights = [left + right for left, right in pairwise(widths)]
+        mean = math.fsum(w * p for w, p in zip(weights, pace_factors, strict=True)) / math.fsum(weights)
         centered = [factor - mean for factor in pace_factors]
         fast_limit = 1 / (1 + self.MAX_SPEED_OFFSET) - 1
         slow_limit = 1 / (1 - self.MAX_SPEED_OFFSET) - 1
         scale = 1 / max(1, min(centered) / fast_limit, max(centered) / slow_limit)
         self.pace_factors = [1.0, *(1 + offset * scale for offset in centered), 1.0]
 
-        target_interval_time = self.seconds_per_meter * self.SAMPLE_DISTANCE
-        interval_times = (target_interval_time * (a + b) / 2 for a, b in pairwise(self.pace_factors))
+        interval_times = (
+            self.seconds_per_meter * width * (a + b) / 2
+            for width, (a, b) in zip(widths, pairwise(self.pace_factors), strict=True)
+        )
         self.anchor_times = list(accumulate(interval_times, initial=0.0))
         self.anchor_times[-1] = duration
 
@@ -218,10 +240,10 @@ class KilometerPace:
         index = bisect_right(self.anchor_times, elapsed) - 1
         local_time = (elapsed - self.anchor_times[index]) / self.seconds_per_meter
         start, end = self.pace_factors[index], self.pace_factors[index + 1]
-        slope = (end - start) / self.SAMPLE_DISTANCE
+        slope = (end - start) / (self.anchors[index + 1] - self.anchors[index])
         # Invert the integral of the linearly interpolated pace on this interval.
         distance = 2 * local_time / (start + math.sqrt(start * start + 2 * slope * local_time))
-        return index * self.SAMPLE_DISTANCE + distance
+        return self.anchors[index] + distance
 
 
 class TrackLap:
@@ -244,9 +266,16 @@ class TrackLap:
         return {axis: start[axis] + fraction * (end[axis] - start[axis]) for axis in ("lat", "lng")}
 
 
+def smoothstep(t: float) -> float:
+    return t * t * (3 - 2 * t)
+
+
 class TrackRoute:
+    SHIFT_STDDEV = 1.0  # Metres per axis before circular truncation.
+    MAX_SHIFT = 1.75
+    TRANSITION_DISTANCE = 25
     OFFSET_INTERVAL = 10
-    OFFSET_STDDEV = 0.65  # Metres before truncation.
+    OFFSET_STDDEV = 1.0
     MAX_OFFSET = 1.5
     INTERPOLATION_INTERVAL = 2
 
@@ -256,40 +285,56 @@ class TrackRoute:
             (min(p[axis] for p in points) + max(p[axis] for p in points)) / 2
             for axis in ("lat", "lng")
         )
-        self.anchors = [
-            0.0,
-            *range(self.OFFSET_INTERVAL, math.ceil(self.base.length), self.OFFSET_INTERVAL),
-            self.base.length,
-        ]
-        sample_distances = sorted({
+        self.sample_distances = {
             *self.base.distances,
-            *self.anchors,
             *range(self.INTERPOLATION_INTERVAL, math.ceil(self.base.length), self.INTERPOLATION_INTERVAL),
-        })
-        self.samples = []
-        for distance in sample_distances:
-            point = self.base.position_at(distance)
-            bearing = Geodesic.WGS84.Inverse(*self.center, point["lat"], point["lng"])["azi2"]
-            self.samples.append((distance, point, bearing))
+        }
+        self.next_shift = None
+
+    def sample_shift(self, rng: random.Random) -> tuple[float, float]:
+        while True:
+            east = rng.gauss(0, self.SHIFT_STDDEV)
+            north = rng.gauss(0, self.SHIFT_STDDEV)
+            if math.hypot(east, north) <= self.MAX_SHIFT:
+                return east, north
 
     def new_lap(self, rng: random.Random) -> TrackLap:
+        shift = self.next_shift if self.next_shift is not None else self.sample_shift(rng)
+        self.next_shift = self.sample_shift(rng)
+        anchors = random_anchors(self.base.length, self.OFFSET_INTERVAL, rng)
         offsets = [0.0]
-        for distance in self.anchors[1:-1]:
-            # Taper the last sample if the distance to the common start is short.
-            taper = min(1.0, (self.base.length - distance) / self.OFFSET_INTERVAL)
-            offsets.append(taper * truncated_gaussian(rng, self.OFFSET_STDDEV, self.MAX_OFFSET))
+        offsets.extend(truncated_gaussian(rng, self.OFFSET_STDDEV, self.MAX_OFFSET) for _ in anchors[1:-1])
         offsets.append(0.0)
 
-        points = [self.base.points[0]]
-        for distance, point, bearing in self.samples[1:-1]:
-            index = bisect_right(self.anchors, distance)
-            start, end = self.anchors[index - 1], self.anchors[index]
-            fraction = (distance - start) / (end - start)
-            weight = fraction * fraction * (3 - 2 * fraction)
-            offset = offsets[index - 1] + weight * (offsets[index] - offsets[index - 1])
-            shifted = Geodesic.WGS84.Direct(point["lat"], point["lng"], bearing, offset)
+        # Only the end of this lap blends into the next translation. Both
+        # sides of a seam use the same vector on the same original point.
+        transition = min(self.TRANSITION_DISTANCE, self.base.length)
+        points = []
+        for distance in sorted(self.sample_distances.union(anchors)):
+            point = self.base.position_at(distance)
+            remaining = self.base.length - distance
+            if remaining <= 0:
+                east, north = self.next_shift
+            elif remaining >= transition:
+                east, north = shift
+            else:
+                weight = smoothstep(1 - remaining / transition)
+                east = shift[0] + weight * (self.next_shift[0] - shift[0])
+                north = shift[1] + weight * (self.next_shift[1] - shift[1])
+
+            if 0 < distance < self.base.length:
+                index = bisect_right(anchors, distance)
+                start, end = anchors[index - 1], anchors[index]
+                weight = smoothstep((distance - start) / (end - start))
+                offset = offsets[index - 1] + weight * (offsets[index] - offsets[index - 1])
+                bearing = Geodesic.WGS84.Inverse(*self.center, point["lat"], point["lng"])["azi2"]
+                east += offset * math.sin(math.radians(bearing))
+                north += offset * math.cos(math.radians(bearing))
+
+            shifted = Geodesic.WGS84.Direct(
+                point["lat"], point["lng"], math.degrees(math.atan2(east, north)), math.hypot(east, north)
+            )
             points.append({"lat": shifted["lat2"], "lng": shifted["lon2"]})
-        points.append(self.base.points[-1])
         return TrackLap(points)
 
 
@@ -301,9 +346,11 @@ async def run_track(dvt, loc: list, dt=0.2) -> None:
     lap_start = 0.0
 
     pace_rng = random.Random()
+    durations = session_paces(pace_rng)
+    print(f"本次目标配速 {track_pace_label(durations)}，3 公里后保持本次末段配速", flush=True)
     kilometer = 0
     kilometer_start = 0
-    pace = KilometerPace(TRACK_PACE_SECONDS[0], pace_rng)
+    pace = KilometerPace(durations[0], pace_rng)
     started_at = time.monotonic()
     tick = 0
     while True:
@@ -311,8 +358,8 @@ async def run_track(dvt, loc: list, dt=0.2) -> None:
         while elapsed >= kilometer_start + pace.duration:
             kilometer_start += pace.duration
             kilometer += 1
-            pace_index = min(kilometer, len(TRACK_PACE_SECONDS) - 1)
-            pace = KilometerPace(TRACK_PACE_SECONDS[pace_index], pace_rng)
+            pace_index = min(kilometer, len(durations) - 1)
+            pace = KilometerPace(durations[pace_index], pace_rng)
         distance = 1000 * kilometer + pace.distance_at(elapsed - kilometer_start)
         while distance >= lap_start + lap.length:
             lap_start += lap.length

@@ -802,11 +802,15 @@ class DesktopLauncher(QMainWindow):
         route_file = self.selected_route()
         route_path = PROJECT_DIR / route_file if route_file else None
         speed = f"{self.config.get('v', '?')} m/s"
-        if route_utils.is_track_route(route_file):
+        track = route_utils.is_track_route(route_file)
+        if track:
             speed = route_utils.track_pace_label()
+        self.summary_speed_val.setToolTip(
+            f"每次启动时各公里独立浮动 ±{route_utils.TRACK_PACE_LIMIT} 秒，实际目标见运行日志" if track else ""
+        )
         self.route_title.setText(route_display_name(route_file) if route_file else "未选择路线")
         self.route_preview.setText(chip_html("文件", route_file or "未选择"))
-        self.summary_speed_val.setText(chip_html("配速" if route_utils.is_track_route(route_file) else "速度", speed))
+        self.summary_speed_val.setText(chip_html("基准配速" if track else "速度", speed))
         self.summary_path_val.setText(chip_html("配置", CONFIG_PATH.name))
 
         self.start_button.setEnabled(bool(route_path and route_path.exists()) and not self.running)
