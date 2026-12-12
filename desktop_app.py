@@ -1045,6 +1045,28 @@ def main() -> int:
 
     window = DesktopLauncher()
     window.show()
+    if "--smoke-test" in sys.argv:
+        # Exercise WebEngine and the external worker environment without USB traffic.
+        python = find_runner_python()
+        if not python or not window.routes:
+            return 2
+        check_runner_python(python)
+        with python_options(python) as options:
+            subprocess.run(
+                [str(python), "-c", "import desktop_runner, main, driver.backend, "
+                 "pymobiledevice3.remote.userspace_tunnel"],
+                cwd=PROJECT_DIR, check=True, timeout=30, **options,
+            )
+        def verify_page(ok):
+            if not ok:
+                app.exit(3)
+                return
+            window.map_panel.web_view.page().runJavaScript(
+                "typeof L === 'object' && typeof window.updatePosition === 'function'",
+                lambda ready: app.exit(0 if ready else 4),
+            )
+        window.map_panel.web_view.loadFinished.connect(verify_page)
+        QTimer.singleShot(30000, lambda: app.exit(5))
     return app.exec()
 
 
